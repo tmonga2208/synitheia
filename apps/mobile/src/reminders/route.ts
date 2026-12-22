@@ -1,7 +1,13 @@
 import type { ReminderRoute } from './plan.js';
 
 /** Only the screens the planner sends reminders to. A notification cannot name another. */
-const KNOWN: readonly ReminderRoute[] = ['/', '/water', '/nutrition', '/expenses/new'];
+const KNOWN: readonly ReminderRoute[] = [
+  '/',
+  '/water',
+  '/nutrition',
+  '/expenses/new',
+  '/subscriptions',
+];
 
 /**
  * Where a tapped notification should open, or null to leave the app where it was.

@@ -7,6 +7,7 @@ import {
   isMonthKey,
   lastOfMonth,
   monthGridCells,
+  monthGridWeeks,
   monthKeyOf,
 } from './month-grid.js';
 
@@ -99,5 +100,17 @@ describe('monthGridCells', () => {
     for (const month of ['2026-01', '2026-02', '2026-08', '2027-05']) {
       expect(monthGridCells(asMonthKey(month)).length % 7).toBe(0);
     }
+  });
+});
+
+describe('monthGridWeeks', () => {
+  it('puts every day of a month under its own weekday, Monday first', () => {
+    const weeks = monthGridWeeks(asMonthKey('2026-12'));
+
+    expect(weeks.map((week) => week.length)).toEqual([7, 7, 7, 7, 7]);
+    // December 2026 starts on a Tuesday and ends on a Thursday; the 21st is a Monday.
+    expect(weeks[0]!.slice(0, 2)).toEqual([null, '2026-12-01']);
+    expect(weeks[3]![0]).toBe('2026-12-21');
+    expect(weeks[4]!.slice(3)).toEqual(['2026-12-31', null, null, null]);
   });
 });

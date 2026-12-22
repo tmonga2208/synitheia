@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Modal, StyleSheet, View } from 'react-native';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react-native';
+import { asMonthKey, monthGridWeeks } from '@synitheia/shared';
 import { Button, Chip, Text, Touchable } from './primitives.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
@@ -31,9 +32,11 @@ interface DateFieldProps {
   disabled?: boolean;
   /** A small chip reading "Today", for a form where the date is seldom changed. */
   compact?: boolean;
+  /** A calendar on that chip, where nothing around it says that it is a date. */
+  withIcon?: boolean;
 }
 
-const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
 /** The calendar works in whole local days; the clock inside a day never changes here. */
 interface YMD {
@@ -94,6 +97,7 @@ export function DateField({
   timezone,
   disabled = false,
   compact = false,
+  withIcon = false,
 }: DateFieldProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -126,14 +130,10 @@ export function DateField({
     [view],
   );
 
-  /** The day cells for the visible month, padded so the 1st lands on its weekday. */
-  const cells = useMemo<(number | null)[]>(() => {
-    const firstWeekday = new Date(Date.UTC(view.year, view.month, 1)).getUTCDay();
-    const daysInMonth = new Date(Date.UTC(view.year, view.month + 1, 0)).getUTCDate();
-    const out: (number | null)[] = Array.from({ length: firstWeekday }, () => null);
-    for (let d = 1; d <= daysInMonth; d += 1) out.push(d);
-    return out;
-  }, [view]);
+  const weeks = useMemo(
+    () => monthGridWeeks(asMonthKey(`${view.year}-${String(view.month + 1).padStart(2, '0')}`)),
+    [view],
+  );
 
   function openPicker() {
     setView({ year: selected.year, month: selected.month });
@@ -170,6 +170,15 @@ export function DateField({
     <Chip
       style={{ paddingHorizontal: spacing.md }}
       label={daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : formatted.replace(/, \d{4}$/, '')}
+      icon={
+        withIcon ? (
+          <CalendarDays
+            size={14}
+            color={daysAgo === 0 ? t.textPrimary : t.onAccent}
+            strokeWidth={1.8}
+          />
+        ) : undefined
+      }
       selected={daysAgo !== 0}
       disabled={disabled}
       onPress={openPicker}
@@ -228,61 +237,57 @@ export function DateField({
               </Touchable>
             </View>
 
-            <View style={styles.weekRow}>
+            <View style={styles.week}>
               {WEEKDAYS.map((d, i) => (
-                <Text
-                  key={i}
-                  variant="caption"
-                  color={t.textFaint}
-                  style={styles.weekday}
-                >
-                  {d}
-                </Text>
+                <View key={i} style={styles.cell}>
+                  <Text variant="caption" color={t.textFaint}>
+                    {d}
+                  </Text>
+                </View>
               ))}
             </View>
 
-            <View style={styles.grid}>
-              {cells.map((day, i) => {
-                if (day === null) return <View key={`pad-${i}`} style={styles.cell} />;
+            {weeks.map((week, w) => (
+              <View key={w} style={styles.week}>
+                {week.map((localDate, i) => {
+                  if (localDate === null) return <View key={i} style={styles.cell} />;
 
-                const cellYmd: YMD = { year: view.year, month: view.month, day };
-                const isSelected = sameDay(cellYmd, selected);
-                const isToday = sameDay(cellYmd, today);
-                const isFuture = isAfter(cellYmd, today);
+                  const day = Number(localDate.slice(8, 10));
+                  const cellYmd: YMD = { year: view.year, month: view.month, day };
+                  const isSelected = sameDay(cellYmd, selected);
+                  const isToday = sameDay(cellYmd, today);
+                  const isFuture = isAfter(cellYmd, today);
 
-                return (
-                  <Touchable
-                    key={day}
-                    onPress={() => pick(day)}
-                    disabled={isFuture}
-                    style={[styles.cell, isSelected && styles.cellSelected]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected, disabled: isFuture }}
-                    accessibilityLabel={`${monthLabel} ${day}${isToday ? ', today' : ''}`}
-                  >
-                    <Text
-                      variant="body"
-                      // The selected day sits on a filled t.accent circle (styles.cellSelected).
-                      // t.bg is the correct token here rather than t.onAccent: dark's onAccent
-                      // is DEFINED as dark bg (see theme.ts), so this reads correctly against
-                      // the filled circle in both themes while staying byte-identical to the
-                      // pre-conversion `palette.bone` in light (t.onAccent's light value is
-                      // pure white, a different literal from bone).
-                      color={
-                        isSelected
-                          ? t.bg
-                          : isFuture
-                            ? t.textFaint
-                            : t.textPrimary
-                      }
+                  return (
+                    <Touchable
+                      key={i}
+                      onPress={() => pick(day)}
+                      disabled={isFuture}
+                      style={styles.cell}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected, disabled: isFuture }}
+                      accessibilityLabel={`${monthLabel} ${day}${isToday ? ', today' : ''}`}
                     >
-                      {day}
-                    </Text>
-                    {isToday && !isSelected ? <View style={styles.todayDot} /> : null}
-                  </Touchable>
-                );
-              })}
-            </View>
+                      <View style={[styles.day, isSelected && styles.daySelected]}>
+                        <Text
+                          variant="body"
+                          // The selected day sits on a filled t.accent circle (styles.daySelected).
+                          // t.bg is the correct token here rather than t.onAccent: dark's onAccent
+                          // is DEFINED as dark bg (see theme.ts), so this reads correctly against
+                          // the filled circle in both themes while staying byte-identical to the
+                          // pre-conversion `palette.bone` in light (t.onAccent's light value is
+                          // pure white, a different literal from bone).
+                          color={isSelected ? t.bg : isFuture ? t.textFaint : t.textPrimary}
+                        >
+                          {day}
+                        </Text>
+                        {isToday && !isSelected ? <View style={styles.todayDot} /> : null}
+                      </View>
+                    </Touchable>
+                  );
+                })}
+              </View>
+            ))}
 
             <View style={styles.actions}>
               <Button
@@ -344,17 +349,17 @@ const makeStyles = (t: Theme) =>
       justifyContent: 'center',
     },
     arrowDisabled: { opacity: 0.3 },
-    weekRow: { flexDirection: 'row' },
-    weekday: { width: CELL, textAlign: 'center' },
-    grid: { flexDirection: 'row', flexWrap: 'wrap' },
-    cell: {
+    week: { flexDirection: 'row' },
+    // One seventh of the row, so seven fit whatever the width of the phone.
+    cell: { flex: 1, height: CELL, alignItems: 'center', justifyContent: 'center' },
+    day: {
       width: CELL,
       height: CELL,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: CELL / 2,
     },
-    cellSelected: { backgroundColor: t.accent },
+    daySelected: { backgroundColor: t.accent },
     todayDot: {
       position: 'absolute',
       bottom: 6,

@@ -10,6 +10,7 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 import {
+  ArrowDownToLine,
   Check,
   ChevronDown,
   ChevronRight,
@@ -30,6 +31,7 @@ import { useAuth } from '../../src/store/auth.js';
 import { PasswordSheet } from '../../src/auth/PasswordSheet.js';
 import { describeError } from '../../src/api/errorCopy.js';
 import { showToast } from '../../src/feedback/toast.js';
+import { getUpdate, openReleasePage, useUpdate } from '../../src/update/useUpdate.js';
 import { SheetSurface } from '../../src/components/SheetSurface.js';
 import { MIN_TAP_TARGET, TAB_BAR_CLEARANCE, motion, radius, spacing } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles, useThemePreference } from '../../src/theme/ThemeProvider.js';
@@ -78,6 +80,7 @@ export default function Profile() {
   const signOut = useAuth((s) => s.signOut);
   const refreshUser = useAuth((s) => s.refreshUser);
   const { preference, setPreference } = useThemePreference();
+  const update = useUpdate();
 
   /**
    * The XP chip below reads `user.xp` from the auth store, which is populated only at
@@ -322,6 +325,21 @@ export default function Profile() {
               </View>
             </Animated.View>
           ) : null}
+
+          <View style={styles.divider} />
+
+          <Row
+            icon={<ArrowDownToLine size={20} color={t.accent} strokeWidth={1.6} />}
+            title={update.newer ? `Version ${update.newer} is out` : `Version ${update.current}`}
+            subtitle={
+              update.newer
+                ? `You have ${update.current}. Tap to get the new one.`
+                : update.upToDate
+                  ? 'You have the latest'
+                  : undefined
+            }
+            onPress={update.newer ? getUpdate : openReleasePage}
+          />
 
           <View style={styles.divider} />
 

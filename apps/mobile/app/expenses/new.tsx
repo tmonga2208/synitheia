@@ -16,7 +16,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import {
-  AlertTriangle,
   Camera,
   ClipboardPaste,
   Download,
@@ -30,8 +29,6 @@ import {
   parseMoneyInput,
   recallPayment,
   suggestPayees,
-  ZERO,
-  type UsualExpenses,
 } from '@synitheia/shared';
 import {
   Button,
@@ -52,16 +49,16 @@ import {
   type SplitState,
 } from '../../src/components/SplitWith.js';
 import { CATEGORIES_KEY, CategoryPicker } from '../../src/expenses/CategoryPicker.js';
-import { CountAs, SAVINGS_NOTE } from '../../src/expenses/CountAs.js';
+import { SAVINGS_NOTE } from '../../src/expenses/CountAs.js';
 import { moneyInputValue } from '../../src/expenses/moneyInput.js';
-import { readShare } from '../../src/expenses/myShare.js';
+import { ReviewImport } from '../../src/expenses/ReviewImport.js';
 import { usualQuery } from '../../src/expenses/usual.js';
+import { waitingQuery } from '../../src/expenses/waiting.js';
 import { ApiError, api } from '../../src/api/client.js';
 import { errorLine } from '../../src/api/errorCopy.js';
 import type {
   ListResponse,
   WireCategory,
-  WireDraft,
   WireIngestion,
 } from '../../src/api/types.js';
 import { useAuth } from '../../src/store/auth.js';
@@ -98,55 +95,6 @@ function fileForm(file: UploadFile, password?: string): FormData {
   return form;
 }
 
-/** What the user is proposing to keep from a parsed draft, before anything is written. */
-interface DraftEdit {
-  include: boolean;
-  /** What left the account. */
-  amount: string;
-  /** How much of it was the user's; blank when all of it was. */
-  share: string;
-  isSaving: boolean;
-  merchant: string;
-  categoryId: string | null;
-  /** A share or savings was filled in from last time, which the card says. */
-  remembered: boolean;
-}
-
-function initialEdit(
-  draft: WireDraft,
-  categories: WireCategory[],
-  usual: UsualExpenses | null,
-  currency: string,
-): DraftEdit {
-  // What the user did with this payment before beats what we would guess from its name.
-  const before = usual
-    ? recallPayment(
-        usual.payees,
-        draft.merchant,
-        draft.currency === currency ? draft.amountMinor : null,
-      )
-    : null;
-  const suggested = draft.suggestedCategoryName?.toLowerCase();
-
-  const category =
-    categories.find((c) => c._id === before?.categoryId) ??
-    categories.find((c) => c.name.toLowerCase() === suggested) ??
-    categories.find((c) => c.name === 'Other') ??
-    categories[0];
-
-  return {
-    // A likely duplicate starts unchecked. The user opts INTO a second copy; they never
-    // have to notice one and opt out.
-    include: draft.duplicateOfExpenseId === null,
-    amount: moneyInputValue(draft.amountMinor, draft.currency),
-    share: before?.shareMinor != null ? moneyInputValue(before.shareMinor, draft.currency) : '',
-    isSaving: before?.isSaving ?? false,
-    merchant: before?.name ?? draft.merchant ?? '',
-    categoryId: category?._id ?? null,
-    remembered: before !== null && (before.shareMinor !== null || before.isSaving),
-  };
-}
-
 export default function NewExpense() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -176,7 +124,6 @@ export default function NewExpense() {
   const [pasting, setPasting] = useState(false);
   const [ingesting, setIngesting] = useState(false);
   const [ingestion, setIngestion] = useState<WireIngestion | null>(null);
-  const [edits, setEdits] = useState<DraftEdit[]>([]);
 
   /**
    * A statement that turned out to be locked, held so it can be retried once the user
@@ -270,16 +217,14 @@ export default function NewExpense() {
    * Suggest → Confirm. An expense tracker that silently invents rows from a screenshot
    * is a tracker nobody can trust the totals of.
    */
-  async function receive(result: { ingestion: WireIngestion }): Promise<void> {
-    // Fetched here and not read from the screen, which may not have it yet. Without it the
-    // drafts are simply not filled in.
-    const known = await queryClient.fetchQuery(usualQuery).catch(() => null);
+  function receive(result: { ingestion: WireIngestion }): void {
     setIngestion(result.ingestion);
-    setEdits(result.ingestion.drafts.map((d) => initialEdit(d, categoryItems, known, currency)));
     setError(result.ingestion.error);
     // It opened. Drop the password rather than leave it sitting in memory.
     setLocked(null);
     setPassword('');
+    // Its review can be left halfway, and Expenses is where it is picked up again.
+    void queryClient.invalidateQueries({ queryKey: waitingQuery.queryKey });
   }
 
   async function runIngest(load: () => Promise<{ ingestion: WireIngestion } | null>) {
@@ -288,7 +233,7 @@ export default function NewExpense() {
 
     try {
       const result = await load();
-      if (result) await receive(result);
+      if (result) receive(result);
     } catch (err) {
       setError(`${errorLine(err, 'Couldn’t read that')} You can still add it by hand.`);
     } finally {
@@ -312,7 +257,7 @@ export default function NewExpense() {
     setIngesting(true);
 
     try {
-      await receive(
+      receive(
         await api.upload<{ ingestion: WireIngestion }>(
           '/expenses/ingest/file',
           fileForm(file, secret),
@@ -377,58 +322,6 @@ export default function NewExpense() {
     });
   }
 
-  const confirm = useMutation({
-    meta: { reportsOwnError: true },
-    mutationFn: () => {
-      if (!ingestion) throw new Error('Nothing to confirm');
-
-      const confirmations = edits
-        .map((edit, draftIndex) => ({ edit, draftIndex }))
-        .filter(({ edit }) => edit.include && edit.categoryId !== null)
-        .map(({ edit, draftIndex }) => {
-          const draft = ingestion.drafts[draftIndex];
-          const read = readShare(edit.amount, edit.share, draft?.currency ?? currency);
-
-          if (!read.ok) {
-            throw new Error('One of these amounts does not look right. Please check it.');
-          }
-
-          return {
-            draftIndex,
-            categoryId: edit.categoryId,
-            amountMinor: read.amountMinor,
-            billAmountMinor: read.billAmountMinor,
-            isSaving: edit.isSaving,
-            merchant: edit.merchant.trim() === '' ? null : edit.merchant.trim(),
-            ...(draft?.occurredAt ? { occurredAt: draft.occurredAt } : {}),
-          };
-        });
-
-      if (confirmations.length === 0) {
-        throw new Error('Select at least one transaction to add.');
-      }
-
-      return api.post<unknown>(`/expenses/ingestions/${ingestion._id}/confirm`, {
-        confirmations,
-      });
-    },
-
-    onSuccess: () => {
-      invalidate();
-      goBackOrHome(router);
-    },
-
-    onError: (err: unknown) => {
-      setError(errorLine(err, 'Couldn’t add these expenses'));
-    },
-  });
-
-  function patchEdit(index: number, patch: Partial<DraftEdit>): void {
-    setEdits((current) =>
-      current.map((edit, i) => (i === index ? { ...edit, ...patch } : edit)),
-    );
-  }
-
   if (categories.isPending) {
     return <SkeletonScreen header={<ScreenHeader title="New expense" />} />;
   }
@@ -448,6 +341,18 @@ export default function NewExpense() {
     );
   }
 
+  if (ingestion && ingestion.drafts.length > 0) {
+    return (
+      <ReviewImport
+        ingestion={ingestion}
+        onDiscarded={() => {
+          setIngestion(null);
+          setError(null);
+        }}
+      />
+    );
+  }
+
   // The bill must parse, and what actually gets logged must be more than nothing — a
   // "split" where your share works out to zero is not an expense you had.
   const manualValid =
@@ -456,7 +361,6 @@ export default function NewExpense() {
     categoryId !== null &&
     resolved.amountMinor !== null &&
     resolved.amountMinor > 0;
-  const reviewing = ingestion !== null && ingestion.drafts.length > 0;
 
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
@@ -472,27 +376,20 @@ export default function NewExpense() {
         >
           {/* Every block below brings its own top margin, so the header adds none. */}
           <ScreenHeader
-            title={reviewing ? 'Review' : 'New expense'}
-            subtitle={
-              reviewing
-                ? 'We read these from what you shared. Nothing is saved until you confirm — check each one and correct anything we got wrong.'
-                : undefined
-            }
+            title="New expense"
             action={
-              reviewing ? undefined : (
-                <Chip
-                  icon={
-                    <Download size={14} color={importing ? t.onAccent : t.textPrimary} strokeWidth={1.8} />
-                  }
-                  label="Import"
-                  selected={importing}
-                  accessibilityLabel="Import from a screenshot, message or statement"
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setImporting((on) => !on);
-                  }}
-                />
-              )
+              <Chip
+                icon={
+                  <Download size={14} color={importing ? t.onAccent : t.textPrimary} strokeWidth={1.8} />
+                }
+                label="Import"
+                selected={importing}
+                accessibilityLabel="Import from a screenshot, message or statement"
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setImporting((on) => !on);
+                }}
+              />
             }
             gapBelow={0}
           />
@@ -563,230 +460,189 @@ export default function NewExpense() {
             </Card>
           ) : null}
 
-          {reviewing ? (
-            <>
-              <View style={styles.drafts}>
-                {ingestion.drafts.map((draft, index) => {
-                  const edit = edits[index];
-                  if (!edit) return null;
-
-                  return (
-                    <DraftCard
-                      key={`${ingestion._id}:${index}`}
-                      draft={draft}
-                      edit={edit}
-                      categories={categoryItems}
-                      usualIds={usual?.categoryIds ?? []}
-                      onChange={(patch) => patchEdit(index, patch)}
-                    />
-                  );
-                })}
-              </View>
-
-              <Button
-                label="Add selected"
-                loading={confirm.isPending}
-                onPress={() => confirm.mutate()}
-                style={styles.cta}
+          {importing ? (
+            <View style={styles.ingestRow}>
+              <IngestAction
+                icon={<Camera size={20} color={t.accent} strokeWidth={1.6} />}
+                label="Scan a screenshot"
+                busy={ingesting}
+                onPress={() => void runIngest(scanScreenshot)}
               />
+              <IngestAction
+                icon={<ClipboardPaste size={20} color={t.accent} strokeWidth={1.6} />}
+                label="Paste a message"
+                busy={ingesting}
+                onPress={() => setPasting(true)}
+              />
+              <IngestAction
+                icon={<FileText size={20} color={t.accent} strokeWidth={1.6} />}
+                label="Import a statement"
+                busy={ingesting}
+                onPress={() => void importStatement()}
+              />
+            </View>
+          ) : null}
 
-              <Button
-                label="Discard"
-                variant="ghost"
+          <Card style={styles.card}>
+            <Input
+              value={amount}
+              onChangeText={(value) => {
+                changeAmount(value);
+                setError(null);
+              }}
+              keyboardType="decimal-pad"
+              autoFocus
+              placeholder="0"
+              accessibilityLabel={split.people.length > 0 ? 'Total bill' : 'Amount'}
+              style={styles.amount}
+              leading={
+                <Text variant="heading" color={t.textFaint}>
+                  {currencyMeta(currency).symbol}
+                </Text>
+              }
+              error={
+                amount.trim() !== '' && billMinor === null
+                  ? 'That does not look like an amount'
+                  : null
+              }
+            />
+
+            <View style={styles.payee}>
+              <Input
+                value={merchant}
+                onChangeText={setMerchant}
+                placeholder="Where, or who to?"
+                accessibilityLabel="Where, or who to? Optional"
+                maxLength={120}
+                autoCorrect={false}
+                returnKeyType="done"
+              />
+              {suggestions.length > 0 ? (
+                <View style={styles.pills}>
+                  {suggestions.map((payee) => (
+                    <Chip
+                      key={payee.key}
+                      label={
+                        amount.trim() === '' && payee.amountMinor !== null
+                          ? `${payee.name} · ${formatMoney(asMinor(payee.amountMinor), currency)}`
+                          : payee.name
+                      }
+                      onPress={() => {
+                        setMerchant(payee.name);
+                        if (amount.trim() === '' && payee.amountMinor !== null) {
+                          changeAmount(moneyInputValue(payee.amountMinor, currency));
+                        }
+                      }}
+                    />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+
+            <CategoryPicker
+              items={categoryItems}
+              usualIds={usual?.categoryIds ?? []}
+              value={categoryId}
+              onChange={setPickedCategoryId}
+              allowNew
+            />
+
+            <Extras>
+              <DateField
+                compact
+                label="When"
+                value={occurredAt}
+                timezone={timezone}
+                onChange={setOccurredAt}
+              />
+              <Extra
+                label="Note"
+                selected={noteOpen}
+                accessibilityLabel="Add a note"
+                // Closes only while empty, so a tap never throws away what was written.
+                onPress={() => setNoteOpen((open) => note !== '' || !open)}
+              />
+              <Extra
+                label="Split"
+                selected={splitOpen}
+                accessibilityLabel="Split this expense with people"
                 onPress={() => {
-                  setIngestion(null);
-                  setEdits([]);
-                  setError(null);
+                  Keyboard.dismiss();
+                  setSplitOpen((open) => split.people.length > 0 || !open);
                 }}
               />
-            </>
-          ) : (
-            <>
-              {importing ? (
-                <View style={styles.ingestRow}>
-                  <IngestAction
-                    icon={<Camera size={20} color={t.accent} strokeWidth={1.6} />}
-                    label="Scan a screenshot"
-                    busy={ingesting}
-                    onPress={() => void runIngest(scanScreenshot)}
-                  />
-                  <IngestAction
-                    icon={<ClipboardPaste size={20} color={t.accent} strokeWidth={1.6} />}
-                    label="Paste a message"
-                    busy={ingesting}
-                    onPress={() => setPasting(true)}
-                  />
-                  <IngestAction
-                    icon={<FileText size={20} color={t.accent} strokeWidth={1.6} />}
-                    label="Import a statement"
-                    busy={ingesting}
-                    onPress={() => void importStatement()}
-                  />
-                </View>
-              ) : null}
+              <Extra
+                label="Savings"
+                selected={isSaving}
+                accessibilityLabel="Count as savings, not spending"
+                onPress={() => setPickedSaving(!isSaving)}
+              />
+            </Extras>
 
-              <Card style={styles.card}>
-                <Input
-                  value={amount}
-                  onChangeText={(value) => {
-                    changeAmount(value);
-                    setError(null);
-                  }}
-                  keyboardType="decimal-pad"
-                  autoFocus
-                  placeholder="0"
-                  accessibilityLabel={split.people.length > 0 ? 'Total bill' : 'Amount'}
-                  style={styles.amount}
-                  leading={
-                    <Text variant="heading" color={t.textFaint}>
-                      {currencyMeta(currency).symbol}
-                    </Text>
-                  }
-                  error={
-                    amount.trim() !== '' && billMinor === null
-                      ? 'That does not look like an amount'
-                      : null
-                  }
-                />
+            {isSaving ? (
+              <Text variant="caption" color={t.textMuted}>
+                {SAVINGS_NOTE}
+              </Text>
+            ) : null}
 
-                <View style={styles.payee}>
-                  <Input
-                    value={merchant}
-                    onChangeText={setMerchant}
-                    placeholder="Where, or who to?"
-                    accessibilityLabel="Where, or who to? Optional"
-                    maxLength={120}
-                    autoCorrect={false}
-                    returnKeyType="done"
-                  />
-                  {suggestions.length > 0 ? (
-                    <View style={styles.pills}>
-                      {suggestions.map((payee) => (
-                        <Chip
-                          key={payee.key}
-                          label={
-                            amount.trim() === '' && payee.amountMinor !== null
-                              ? `${payee.name} · ${formatMoney(asMinor(payee.amountMinor), currency)}`
-                              : payee.name
-                          }
-                          onPress={() => {
-                            setMerchant(payee.name);
-                            if (amount.trim() === '' && payee.amountMinor !== null) {
-                              changeAmount(moneyInputValue(payee.amountMinor, currency));
-                            }
-                          }}
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
+            {noteOpen ? (
+              <Input
+                value={note}
+                onChangeText={setNote}
+                placeholder="Coffee with Ana"
+                accessibilityLabel="Note"
+                autoFocus
+                maxLength={500}
+              />
+            ) : null}
 
-                <CategoryPicker
-                  items={categoryItems}
-                  usualIds={usual?.categoryIds ?? []}
-                  value={categoryId}
-                  onChange={setPickedCategoryId}
-                  allowNew
-                />
+            {splitOpen ? (
+              <SplitWith
+                billMinor={billMinor}
+                currency={currency}
+                value={split}
+                onChange={setSplit}
+                usualPeople={usual?.people ?? []}
+              />
+            ) : null}
 
-                <Extras>
-                  <DateField
-                    compact
-                    label="When"
-                    value={occurredAt}
-                    timezone={timezone}
-                    onChange={setOccurredAt}
-                  />
-                  <Extra
-                    label="Note"
-                    selected={noteOpen}
-                    accessibilityLabel="Add a note"
-                    // Closes only while empty, so a tap never throws away what was written.
-                    onPress={() => setNoteOpen((open) => note !== '' || !open)}
-                  />
-                  <Extra
-                    label="Split"
-                    selected={splitOpen}
-                    accessibilityLabel="Split this expense with people"
+            {billMinor !== null && billMinor > 0 && categoryId === null ? (
+              <Text variant="caption" color={t.textMuted}>
+                Pick a category to add it.
+              </Text>
+            ) : null}
+
+            <Button
+              label="Add expense"
+              disabled={!manualValid}
+              loading={create.isPending}
+              onPress={() => create.mutate()}
+            />
+          </Card>
+
+          {/* Only while the form is empty: afterwards a tap would replace what was typed. */}
+          {regulars.length > 0 && amount.trim() === '' && merchant.trim() === '' ? (
+            <View style={styles.again}>
+              <Text variant="label" color={t.textMuted}>
+                Add again
+              </Text>
+              <View style={styles.pills}>
+                {regulars.map((regular) => (
+                  <Chip
+                    key={regular.name}
+                    label={`${regular.name} · ${formatMoney(asMinor(regular.amountMinor), currency)}`}
+                    accessibilityLabel={`Fill in ${regular.name}, ${formatMoney(asMinor(regular.amountMinor), currency)}`}
                     onPress={() => {
                       Keyboard.dismiss();
-                      setSplitOpen((open) => split.people.length > 0 || !open);
+                      setMerchant(regular.name);
+                      changeAmount(moneyInputValue(regular.amountMinor, currency));
+                      setError(null);
                     }}
                   />
-                  <Extra
-                    label="Savings"
-                    selected={isSaving}
-                    accessibilityLabel="Count as savings, not spending"
-                    onPress={() => setPickedSaving(!isSaving)}
-                  />
-                </Extras>
-
-                {isSaving ? (
-                  <Text variant="caption" color={t.textMuted}>
-                    {SAVINGS_NOTE}
-                  </Text>
-                ) : null}
-
-                {noteOpen ? (
-                  <Input
-                    value={note}
-                    onChangeText={setNote}
-                    placeholder="Coffee with Ana"
-                    accessibilityLabel="Note"
-                    autoFocus
-                    maxLength={500}
-                  />
-                ) : null}
-
-                {splitOpen ? (
-                  <SplitWith
-                    billMinor={billMinor}
-                    currency={currency}
-                    value={split}
-                    onChange={setSplit}
-                    usualPeople={usual?.people ?? []}
-                  />
-                ) : null}
-
-                {billMinor !== null && billMinor > 0 && categoryId === null ? (
-                  <Text variant="caption" color={t.textMuted}>
-                    Pick a category to add it.
-                  </Text>
-                ) : null}
-
-                <Button
-                  label="Add expense"
-                  disabled={!manualValid}
-                  loading={create.isPending}
-                  onPress={() => create.mutate()}
-                />
-              </Card>
-
-              {/* Only while the form is empty: afterwards a tap would replace what was typed. */}
-              {regulars.length > 0 && amount.trim() === '' && merchant.trim() === '' ? (
-                <View style={styles.again}>
-                  <Text variant="label" color={t.textMuted}>
-                    Add again
-                  </Text>
-                  <View style={styles.pills}>
-                    {regulars.map((regular) => (
-                      <Chip
-                        key={regular.name}
-                        label={`${regular.name} · ${formatMoney(asMinor(regular.amountMinor), currency)}`}
-                        accessibilityLabel={`Fill in ${regular.name}, ${formatMoney(asMinor(regular.amountMinor), currency)}`}
-                        onPress={() => {
-                          Keyboard.dismiss();
-                          setMerchant(regular.name);
-                          changeAmount(moneyInputValue(regular.amountMinor, currency));
-                          setError(null);
-                        }}
-                      />
-                    ))}
-                  </View>
-                </View>
-              ) : null}
-            </>
-          )}
+                ))}
+              </View>
+            </View>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -833,129 +689,6 @@ function IngestAction({
         {label}
       </Text>
     </Touchable>
-  );
-}
-
-function DraftCard({
-  draft,
-  edit,
-  categories,
-  usualIds,
-  onChange,
-}: {
-  draft: WireDraft;
-  edit: DraftEdit;
-  categories: WireCategory[];
-  usualIds: readonly string[];
-  onChange: (patch: Partial<DraftEdit>) => void;
-}) {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const duplicate = draft.duplicateOfExpenseId !== null;
-  const read = readShare(edit.amount, edit.share, draft.currency);
-
-  return (
-    <Card style={[styles.draft, edit.include ? styles.draftIncluded : null]}>
-      <View style={styles.draftHeader}>
-        <Text variant="cardTitle">
-          {formatMoney(
-            // The draft's own currency, not the user's — a statement can be in another one.
-            read.ok ? asMinor(read.amountMinor) : ZERO,
-            draft.currency,
-          )}
-        </Text>
-
-        <Chip
-          label={edit.include ? 'Adding' : 'Skipped'}
-          selected={edit.include}
-          accessibilityLabel={
-            edit.include ? 'This transaction will be added' : 'This transaction will be skipped'
-          }
-          onPress={() => onChange({ include: !edit.include })}
-        />
-      </View>
-
-      {duplicate ? (
-        <View style={styles.duplicate}>
-          <AlertTriangle size={14} color={t.warning} strokeWidth={2} />
-          <Text variant="caption" color={t.warning} style={styles.duplicateCopy}>
-            This looks like an expense you already have. Add it only if it really happened
-            twice.
-          </Text>
-        </View>
-      ) : null}
-
-      {edit.remembered ? (
-        <Text variant="caption" color={t.textMuted}>
-          Filled in the way you did it last time.
-        </Text>
-      ) : null}
-
-      {/* The exact substring we read this from, so the user can check our work. */}
-      {draft.evidence ? (
-        <Text variant="caption" color={t.textFaint} numberOfLines={3}>
-          {`“${draft.evidence}”`}
-        </Text>
-      ) : null}
-
-      <View style={styles.amounts}>
-        <View style={styles.flex}>
-          <Input
-            label="Paid"
-            value={edit.amount}
-            onChangeText={(value) => onChange({ amount: value })}
-            keyboardType="decimal-pad"
-            leading={
-              <Text variant="bodyMedium" color={t.textFaint}>
-                {currencyMeta(draft.currency).symbol}
-              </Text>
-            }
-            error={!read.ok && read.field === 'paid' ? read.error : null}
-          />
-        </View>
-        <View style={styles.flex}>
-          <Input
-            label="My share"
-            value={edit.share}
-            onChangeText={(value) => onChange({ share: value })}
-            placeholder="All of it"
-            keyboardType="decimal-pad"
-            leading={
-              <Text variant="bodyMedium" color={t.textFaint}>
-                {currencyMeta(draft.currency).symbol}
-              </Text>
-            }
-            error={!read.ok && read.field === 'share' ? read.error : null}
-          />
-        </View>
-      </View>
-
-      <CountAs isSaving={edit.isSaving} onChange={(isSaving) => onChange({ isSaving })} />
-
-      <Input
-        label="Merchant"
-        value={edit.merchant}
-        onChangeText={(value) => onChange({ merchant: value })}
-        placeholder="Unknown"
-        maxLength={120}
-      />
-
-      <View>
-        <Text variant="label" color={t.textMuted} style={styles.fieldLabel}>
-          Category
-        </Text>
-        <CategoryPicker
-          items={categories}
-          usualIds={usualIds}
-          value={edit.categoryId}
-          onChange={(categoryId) => onChange({ categoryId })}
-        />
-      </View>
-
-      <Text variant="caption" color={t.textFaint}>
-        {`We are ${Math.round(draft.confidence * 100)}% sure we read this correctly.`}
-      </Text>
-    </Card>
   );
 }
 
@@ -1037,7 +770,6 @@ const makeStyles = (t: Theme) =>
       paddingBottom: spacing['3xl'],
     },
     card: { marginTop: spacing.xl, gap: spacing.base },
-    fieldLabel: { marginBottom: spacing.sm },
     again: { gap: spacing.md, marginTop: spacing.xl },
     payee: { gap: spacing.sm },
     amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
@@ -1093,31 +825,6 @@ const makeStyles = (t: Theme) =>
       gap: spacing.md,
       marginTop: spacing.xs,
     },
-    drafts: { marginTop: spacing.xl, gap: spacing.base },
-    draft: {
-      gap: spacing.base,
-      opacity: 0.6,
-    },
-    draftIncluded: { opacity: 1 },
-    amounts: { flexDirection: 'row', gap: spacing.md },
-    draftHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.md,
-    },
-    duplicate: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: spacing.sm,
-      padding: spacing.md,
-      borderRadius: radius.sm,
-      backgroundColor: t.surfaceRaised,
-      borderWidth: 1,
-      borderColor: t.warning,
-    },
-    duplicateCopy: { flex: 1 },
-    cta: { marginTop: spacing.xl },
     backdrop: {
       flex: 1,
       justifyContent: 'flex-end',

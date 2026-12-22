@@ -1,8 +1,15 @@
+import { useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Droplets, Trash2 } from 'lucide-react-native';
-import { WATER_PRESETS_ML, formatVolume, type TodayResponse } from '@synitheia/shared';
+import {
+  WATER_PRESETS_ML,
+  formatVolume,
+  todayLocalDate,
+  type LocalDate,
+  type TodayResponse,
+} from '@synitheia/shared';
 import {
   Card,
   EmptyState,
@@ -14,15 +21,17 @@ import {
 import { SkeletonScreen } from '../src/components/Skeleton.js';
 import { ProgressRing } from '../src/components/ProgressRing.js';
 import { WeekStrip } from '../src/components/WeekStrip.js';
+import { DayChip } from '../src/today/DayChip.js';
+import { dayInWords, isStandIn } from '../src/today/pastDay.js';
 import { summarizeWeek, weekOf } from '../src/today/week.js';
 import { api, isQueued } from '../src/api/client.js';
 import { deferWithUndo } from '../src/feedback/undo.js';
 import { useAddWater } from '../src/water/useAddWater.js';
 import {
-  WATER_KEY,
   hideGlass,
   putGlassBack,
   refetchWater,
+  waterKey,
   type WaterResponse,
   type WireWaterEntry,
 } from '../src/water/waterCache.js';
@@ -50,9 +59,13 @@ export default function WaterScreen() {
   const queryClient = useQueryClient();
   const timezone = useAuth((s) => s.user?.timezone) ?? 'UTC';
 
+  /** The day on screen. Null is today; another is picked to add a glass forgotten then. */
+  const [day, setDay] = useState<LocalDate | null>(null);
+  const now = todayLocalDate(timezone);
+
   const { data, error, isPending, refetch } = useQuery({
-    queryKey: WATER_KEY,
-    queryFn: () => api.get<WaterResponse>('/water'),
+    queryKey: waterKey(day),
+    queryFn: () => api.get<WaterResponse>(day === null ? '/water' : `/water?localDate=${day}`),
   });
   const pull = usePullRefresh(refetch);
 
@@ -63,7 +76,7 @@ export default function WaterScreen() {
   });
 
   // A glass shows at once, here and on Today, with or without a connection.
-  const addWater = useAddWater();
+  const addWater = useAddWater(day);
 
   /**
    * One tap on the bin removes the entry from the screen and offers Undo; the server is
@@ -76,9 +89,9 @@ export default function WaterScreen() {
       message: `Removed ${formatVolume(entry.amountMl)}`,
       failed: 'Couldn’t remove that entry',
       apply: () => {
-        index = hideGlass(queryClient, entry);
+        index = hideGlass(queryClient, entry, day);
       },
-      revert: () => putGlassBack(queryClient, entry, index),
+      revert: () => putGlassBack(queryClient, entry, index, day),
       commit: () =>
         api.offline
           .delete<void>(
@@ -98,7 +111,18 @@ export default function WaterScreen() {
     timeZone: timezone,
   });
 
-  const header = <ScreenHeader overline="Today" overlineColor={ACCENT.text} title="Water" />;
+  /** When a glass was drunk; nothing for one added later, whose time was never given. */
+  const timeOf = (entry: WireWaterEntry): string | null => {
+    const at = new Date(entry.loggedAt);
+    return isStandIn(at, timezone) ? null : time.format(at);
+  };
+
+  const header = (
+    <ScreenHeader
+      title="Water"
+      action={<DayChip day={day} timezone={timezone} onChange={setDay} />}
+    />
+  );
 
   if (isPending) return <SkeletonScreen header={header} />;
 
@@ -118,7 +142,7 @@ export default function WaterScreen() {
   }
 
   const percent = (data.totalMl / data.targetMl) * 100;
-  const week = weekOf(todayQuery.data, (d) => d.waterMl, data.totalMl);
+  const week = weekOf(todayQuery.data, (d) => d.waterMl, data.totalMl, day);
   const summary = week ? summarizeWeek(week, data.targetMl) : null;
 
   return (
@@ -185,17 +209,23 @@ export default function WaterScreen() {
               color={ACCENT.base}
               format={(ml) => (ml >= 1000 ? `${(ml / 1000).toFixed(1)}` : `${ml}`)}
               describe={(ml) => formatVolume(ml)}
+              shown={day}
+              onSelect={(picked) => setDay(picked === now ? null : picked)}
             />
           </Card>
         ) : null}
 
-        <SectionHeader title="Logged today" />
+        <SectionHeader title={`Logged ${dayInWords(day ?? now, now)}`} />
 
         {data.items.length === 0 ? (
           <EmptyState
             icon={<Droplets size={26} color={t.onAccent} strokeWidth={1.6} />}
             title="Nothing yet"
-            body="Tap a glass above to log your first water of the day."
+            body={
+              day === null
+                ? 'Tap a glass above to log your first water of the day.'
+                : 'Tap a glass above to add one, and it counts for that day.'
+            }
           />
         ) : (
           <Card padded={false}>
@@ -209,13 +239,15 @@ export default function WaterScreen() {
                   {formatVolume(entry.amountMl)}
                 </Text>
                 <Text variant="caption" color={t.textMuted}>
-                  {time.format(new Date(entry.loggedAt))}
+                  {timeOf(entry)}
                 </Text>
                 <Touchable
                   onPress={() => removeEntry(entry)}
                   style={styles.delete}
                   accessibilityRole="button"
-                  accessibilityLabel={`Remove ${entry.amountMl} millilitres logged at ${time.format(new Date(entry.loggedAt))}`}
+                  accessibilityLabel={`Remove ${entry.amountMl} millilitres${
+                    timeOf(entry) ? ` logged at ${timeOf(entry)}` : ''
+                  }`}
                 >
                   <Trash2 size={16} color={t.textFaint} strokeWidth={1.7} />
                 </Touchable>

@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { goBackOrHome } from '../../src/navigation/goBackOrHome.js';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import { Info, Minus, PenLine, Plus } from 'lucide-react-native';
 import {
+  isLocalDate,
   overallFoodConfidence,
   rescaleForPortion,
   type DraftFoodItem,
+  type LocalDate,
   type Macros,
   type MealType,
 } from '@synitheia/shared';
@@ -24,6 +26,11 @@ import {
 import { api } from '../../src/api/client.js';
 import { errorLine } from '../../src/api/errorCopy.js';
 import { ScreenHeader } from '../../src/components/ScreenHeader.js';
+import { refreshFood } from '../../src/food/food.js';
+import { MEALS, mealAt, mealLabel } from '../../src/food/meals.js';
+import { useAuth } from '../../src/store/auth.js';
+import { DayChip } from '../../src/today/DayChip.js';
+import { mealTime } from '../../src/today/pastDay.js';
 import { radius, screen, spacing } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../../src/theme/ThemeProvider.js';
 import type { Theme } from '../../src/theme/theme.js';
@@ -34,8 +41,6 @@ interface WireIngestion {
   items: DraftFoodItem[];
   caveat: string | null;
 }
-
-const MEALS: MealType[] = ['breakfast', 'lunch', 'dinner', 'snack'];
 
 /** What the user is told about a number they are being asked to trust. */
 function confidenceLabel(value: number, t: Theme): { label: string; color: string } {
@@ -53,8 +58,14 @@ export default function FoodPhotoScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const queryClient = useQueryClient();
+  const timezone = useAuth((s) => s.user?.timezone) ?? 'UTC';
 
-  const [mealType, setMealType] = useState<MealType>(guessMeal());
+  // A picture from the library is often of yesterday's dinner.
+  const { date } = useLocalSearchParams<{ date?: string }>();
+  const [day, setDay] = useState<LocalDate | null>(date && isLocalDate(date) ? date : null);
+  const [mealType, setMealType] = useState<MealType>(() =>
+    day === null ? mealAt(new Date().getHours()) : 'dinner',
+  );
   const [ingestion, setIngestion] = useState<WireIngestion | null>(null);
   const [edits, setEdits] = useState<ItemEdit[]>([]);
   /**
@@ -98,6 +109,7 @@ export default function FoodPhotoScreen() {
       if (!ingestion) return;
       await api.post(`/food/photo/${ingestion._id}/confirm`, {
         mealType,
+        loggedAt: mealTime(day, mealType, timezone),
         items: edits
           .map((edit, itemIndex) => ({ edit, itemIndex }))
           .filter(({ edit }) => edit.include)
@@ -108,8 +120,7 @@ export default function FoodPhotoScreen() {
       });
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['today'] });
-      await queryClient.invalidateQueries({ queryKey: ['food'] });
+      await refreshFood(queryClient);
       goBackOrHome(router);
     },
   });
@@ -172,6 +183,7 @@ export default function FoodPhotoScreen() {
           title="Log with a photo"
           subtitle="Take a picture of your plate and we’ll estimate what’s in it. You confirm before anything is logged."
           gapBelow={0}
+          action={<DayChip day={day} timezone={timezone} onChange={setDay} />}
         />
 
         {/* Meal picker */}
@@ -179,7 +191,7 @@ export default function FoodPhotoScreen() {
           {MEALS.map((m) => (
             <Chip
               key={m}
-              label={m[0]!.toUpperCase() + m.slice(1)}
+              label={mealLabel(m)}
               selected={mealType === m}
               onPress={() => setMealType(m)}
               accessibilityLabel={`Meal ${m}`}
@@ -241,7 +253,9 @@ export default function FoodPhotoScreen() {
             */}
             <Touchable
               style={styles.manualRow}
-              onPress={() => router.replace('/food/new')}
+              onPress={() =>
+                router.replace({ pathname: '/food/new', params: day === null ? {} : { date: day } })
+              }
               accessibilityRole="button"
               accessibilityLabel="Add the meal by hand instead"
             >
@@ -424,14 +438,6 @@ export default function FoodPhotoScreen() {
       </ScrollView>
     </SafeAreaView>
   );
-}
-
-function guessMeal(): MealType {
-  const h = new Date().getHours();
-  if (h < 11) return 'breakfast';
-  if (h < 16) return 'lunch';
-  if (h < 22) return 'dinner';
-  return 'snack';
 }
 
 const makeStyles = (t: Theme) =>

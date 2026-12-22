@@ -238,7 +238,9 @@ export function Chip({ label, icon, selected, accent, style, ...rest }: ChipProp
       <Text
         variant="caption"
         color={selected ? t.onAccent : color}
-        style={icon ? { marginLeft: spacing.xs } : undefined}
+        // A chip can hold a name someone typed, which may be longer than the screen is wide.
+        numberOfLines={1}
+        style={[styles.chipLabel, icon ? { marginLeft: spacing.xs } : null]}
       >
         {label}
       </Text>
@@ -452,6 +454,7 @@ const makeStyles = (t: Theme) =>
     },
     chip: {
       minHeight: 36,
+      maxWidth: '100%',
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
@@ -461,6 +464,7 @@ const makeStyles = (t: Theme) =>
       borderColor: t.border,
       backgroundColor: t.surface,
     },
+    chipLabel: { flexShrink: 1 },
     inputWrap: {
       minHeight: MIN_TAP_TARGET + 8,
       flexDirection: 'row',

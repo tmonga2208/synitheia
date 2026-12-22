@@ -1,8 +1,13 @@
 import { Types } from 'mongoose';
 import {
+  addLocalDays,
+  lastOfMonth,
+  monthKeyOf,
   monthlyEquivalent,
   nextDueAfter,
+  startOfLocalWeek,
   todayLocalDate,
+  type BillingCycle,
   type ClientId,
   type CreateSubscriptionInput,
   type LocalDate,
@@ -62,7 +67,7 @@ export async function createSubscription(
     input.nextDueDate ??
     nextDueAfter(
       // "Strictly after yesterday" so a bill anchored on today is due today, not next month.
-      addDay(today, -1),
+      addLocalDays(today, -1),
       input.cycle,
       input.anchorDay,
       input.anchorMonth ?? null,
@@ -88,13 +93,15 @@ export async function createSubscription(
   ).catch(rethrowTakenId);
 }
 
-function addDay(date: LocalDate, days: number): LocalDate {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  const next = new Date(Date.UTC(y, m - 1, d + days));
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-${pad(
-    next.getUTCDate(),
-  )}` as LocalDate;
+/**
+ * The last day a charge already added stands for: its week or its month. Rent added on the
+ * 1st and then moved to the 5th has been paid this month, so the 5th it falls due on is next
+ * month's. A quarterly or yearly bill lands in one month of its cycle, so its month will do.
+ */
+function endOfPeriod(added: LocalDate, cycle: BillingCycle): LocalDate {
+  return cycle === 'weekly'
+    ? addLocalDays(startOfLocalWeek(added), 6)
+    : lastOfMonth(monthKeyOf(added));
 }
 
 export async function updateSubscription(
@@ -124,12 +131,18 @@ export async function updateSubscription(
   // Changing the schedule re-derives the next date from the new anchor. Keeping the old
   // one would leave the bill landing on a day the user just told us it does not.
   if (input.cycle !== undefined || input.anchorDay !== undefined) {
+    const sameCycle = input.cycle === undefined || input.cycle === sub.cycle;
     if (input.cycle !== undefined) sub.cycle = input.cycle;
     if (input.anchorDay !== undefined) sub.anchorDay = input.anchorDay;
 
+    const cycle = sub.cycle as BillingCycle;
+    const yesterday = addLocalDays(todayLocalDate(user.timezone), -1);
+    const added = sub.lastPostedDate as LocalDate | null;
+    const covered = added && (sameCycle ? endOfPeriod(added, cycle) : added);
+
     sub.nextDueDate = nextDueAfter(
-      addDay(todayLocalDate(user.timezone), -1),
-      sub.cycle as 'weekly' | 'monthly' | 'quarterly' | 'yearly',
+      covered && covered > yesterday ? covered : yesterday,
+      cycle,
       sub.anchorDay,
       sub.anchorMonth ?? null,
     );

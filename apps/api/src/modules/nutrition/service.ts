@@ -3,6 +3,7 @@ import {
   scaleMacros,
   sumMacros,
   toLocalDate,
+  usualMeals,
   ZERO_MACROS,
   type ClientId,
   type CreateFoodEntryInput,
@@ -10,6 +11,7 @@ import {
   type LocalDate,
   type Macros,
   type MealType,
+  type UsualMeal,
 } from '@synitheia/shared';
 import {
   DailyNutritionModel,
@@ -146,4 +148,27 @@ export async function createFoodEntry(
   const daily = await rebuildDaily(user.id, localDate);
 
   return { entry, daily };
+}
+
+/** About two months of meals: what the user eats now, not what they ate last year. */
+const USUAL_LOOKBACK = 200;
+
+/** What the user eats again and again, for adding in one tap. */
+export async function usualMealsFor(user: AuthedUser): Promise<UsualMeal[]> {
+  const past = await FoodEntryModel.find(
+    { userId: new Types.ObjectId(user.id) },
+    { name: 1, mealType: 1, servings: 1, macros: 1 },
+  )
+    .sort({ localDate: -1, loggedAt: -1 })
+    .limit(USUAL_LOOKBACK)
+    .lean();
+
+  return usualMeals(
+    past.map(({ name, mealType, servings, macros: { calories, proteinG, carbsG, fatG } }) => ({
+      name,
+      mealType: mealType as MealType,
+      servings,
+      macros: { calories, proteinG, carbsG, fatG },
+    })),
+  );
 }

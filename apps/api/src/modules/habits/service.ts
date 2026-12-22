@@ -85,6 +85,7 @@ export async function updateHabit(
 
   if (!habit) throw AppError.notFound('Habit');
 
+  const measureBefore = habit.measure;
   Object.assign(habit, input);
   await habit.save();
 
@@ -92,7 +93,27 @@ export async function updateHabit(
    * Changing targetCount changes what "complete" means. Existing logs keep the target
    * they were recorded against — raising a goal from 1 to 3 must not retroactively
    * un-complete last week and silently erase the user's streak.
+   *
+   * Today is not history yet: it is scored against the goal the user just set. Left on the
+   * old one, a goal lowered to what they had already done showed as reached and never ticked.
    */
+  if (input.targetCount !== undefined || input.measure !== undefined) {
+    const today = todayLocalDate(user.timezone);
+    const log = await HabitLogModel.findOne({
+      userId: new Types.ObjectId(user.id),
+      habitId: habit._id,
+      localDate: today,
+    }).lean();
+
+    if (log) {
+      // 5 glasses are not 5 minutes: only whether the day was done carries over.
+      const done = isHabitComplete(log) ? habit.targetCount : 0;
+      const count = habit.measure === measureBefore ? log.count : done;
+      const { habit: updated } = await logHabit(user, habitId, { localDate: today, count });
+      return updated;
+    }
+  }
+
   if (input.targetCount !== undefined || input.frequency !== undefined) {
     return recomputeStreak(user.id, habitId, user.timezone);
   }
@@ -278,7 +299,8 @@ export async function logHabit(
   // Stepped back below the target (an undo in the app): that day is no longer completed,
   // so its completion leaves the timeline. XP stays; awards are keyed per habit and day, so
   // ticking it again does not pay twice.
-  const wasComplete = existing !== null && existing.count >= habit.targetCount;
+  // Against the goal it was logged with, which may have been raised since.
+  const wasComplete = existing !== null && isHabitComplete(existing);
   if (wasComplete && !complete) {
     await retractByDedupeKey(user.id, dedupeKey('manual', 'habit', `${habitId}:${localDate}`));
   }

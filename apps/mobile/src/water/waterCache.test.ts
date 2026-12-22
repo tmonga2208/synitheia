@@ -1,11 +1,13 @@
 import { QueryClient } from '@tanstack/react-query';
-import type { TodayResponse } from '@synitheia/shared';
+import { asLocalDate, type TodayResponse } from '@synitheia/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   WATER_KEY,
   hideGlass,
   putGlassBack,
+  refetchWater,
   showGlass,
+  waterKey,
   type WaterResponse,
   type WireWaterEntry,
 } from './waterCache.js';
@@ -98,5 +100,48 @@ describe('hideGlass and putGlassBack', () => {
     hideGlass(client, glass('older', 500));
 
     expect(todayMl()).toBe(0);
+  });
+});
+
+describe('a glass for an earlier day', () => {
+  const yesterday = asLocalDate('2026-10-24');
+
+  beforeEach(() => {
+    client.setQueryData<WaterResponse>(waterKey(yesterday), {
+      items: [glass('then', 300)],
+      totalMl: 300,
+      targetMl: 2000,
+    });
+  });
+
+  const then = () => client.getQueryData<WaterResponse>(waterKey(yesterday))!;
+
+  it('shows on that day, and leaves today as it was', () => {
+    showGlass(client, glass('new'), yesterday);
+
+    expect(then().items.map((i) => i._id)).toEqual(['new', 'then']);
+    expect(then().totalMl).toBe(550);
+    expect(water().totalMl).toBe(500);
+    expect(todayMl()).toBe(500);
+  });
+
+  it('comes off that day and goes back, and leaves today as it was', () => {
+    const index = hideGlass(client, glass('then', 300), yesterday);
+    expect(then().totalMl).toBe(0);
+
+    putGlassBack(client, glass('then', 300), index, yesterday);
+    expect(then().totalMl).toBe(300);
+    expect(water().totalMl).toBe(500);
+    expect(todayMl()).toBe(500);
+  });
+
+  it('makes that day’s own page and the History calendar load again', () => {
+    client.setQueryData(['day', yesterday], {});
+    client.setQueryData(['month', '2026-10'], {});
+
+    refetchWater(client);
+
+    expect(client.getQueryState(['day', yesterday])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['month', '2026-10'])?.isInvalidated).toBe(true);
   });
 });

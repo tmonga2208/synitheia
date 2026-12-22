@@ -92,6 +92,19 @@ export function scaleMacros(per: Macros, servings: number): Macros {
   };
 }
 
+/**
+ * One serving of a logged meal. Only totals are stored, and the server takes amounts per
+ * serving, so this is not rounded: multiplied out again it is the same total.
+ */
+export function perServing(totals: Macros, servings: number): Macros {
+  return {
+    calories: totals.calories / servings,
+    proteinG: totals.proteinG / servings,
+    carbsG: totals.carbsG / servings,
+    fatG: totals.fatG / servings,
+  };
+}
+
 export function sumMacros(items: readonly Macros[]): Macros {
   const round = (n: number) => Math.round(n * 10) / 10;
   return items.reduce<Macros>(

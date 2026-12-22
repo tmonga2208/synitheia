@@ -1,16 +1,17 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { goBackOrHome } from '../../src/navigation/goBackOrHome.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, Flame, Trophy, Zap } from 'lucide-react-native';
+import { Archive, Flame, Pencil, Trophy, Zap } from 'lucide-react-native';
 import {
   formatClockTime,
   formatHabitProgress,
   formatHabitTarget,
   measureOf,
   todayLocalDate,
+  type LocalDate,
   type TodayResponse,
 } from '@synitheia/shared';
 import {
@@ -22,13 +23,18 @@ import {
 } from '../../src/components/primitives.js';
 import { SkeletonScreen } from '../../src/components/Skeleton.js';
 import { ProgressRing } from '../../src/components/ProgressRing.js';
+import type { TodayHabit } from '../../src/components/HabitCard.js';
 import { iconFor } from '../../src/components/IconPicker.js';
+import { habitOn } from '../../src/habits/dayLog.js';
+import { LogAmountSheet } from '../../src/habits/LogAmountSheet.js';
 import { RecentDays } from '../../src/habits/RecentDays.js';
+import { useHabitLog } from '../../src/habits/useHabitLog.js';
 import { api } from '../../src/api/client.js';
 import { useAuth } from '../../src/store/auth.js';
 import { describeError } from '../../src/api/errorCopy.js';
 import type { HabitHistory, ListResponse, WireHabit } from '../../src/api/types.js';
-import { ScreenHeader } from '../../src/components/ScreenHeader.js';
+import { HeaderButton, ScreenHeader } from '../../src/components/ScreenHeader.js';
+import { dayName } from '../../src/today/pastDay.js';
 import { MIN_TAP_TARGET, radius, screen, spacing } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../../src/theme/ThemeProvider.js';
 import { accentFor, type Theme } from '../../src/theme/theme.js';
@@ -57,6 +63,15 @@ export default function HabitDetail() {
     queryKey: ['habit-history', id],
     queryFn: () => api.get<HabitHistory>(`/habits/${id}/history?days=30`),
   });
+
+  const { setCount } = useHabitLog();
+  /**
+   * The day whose amount is being changed, for a habit that is not a plain tick. Kept as it
+   * was when tapped: the sheet starts over when it is given another, and a reload behind it
+   * would throw away what is being typed.
+   */
+  const [changing, setChanging] = useState<{ day: LocalDate; then: TodayHabit } | null>(null);
+  const today = todayQuery.data?.localDate ?? todayLocalDate(timezone);
 
   const habit = useMemo(
     () => habitsQuery.data?.items.find((h) => h._id === id),
@@ -120,6 +135,14 @@ export default function HabitDetail() {
     );
   }
 
+  /** A tick goes on or off; anything measured asks how much. */
+  function changeDay(day: LocalDate) {
+    if (!habit) return;
+    const then = habitOn(habit, history?.logs.find((l) => l.localDate === day)?.count ?? 0);
+    if (measureOf(habit) === 'check') setCount(then, then.todayComplete ? 0 : 1, day);
+    else setChanging({ day, then });
+  }
+
   const accent = accentFor(habit.color, t);
   const { Icon } = iconFor(habit.icon);
 
@@ -165,8 +188,15 @@ export default function HabitDetail() {
           title={habit.name}
           subtitle={`Goal: ${goal}`}
           action={
-            <View style={[styles.iconChip, { backgroundColor: accent.wash }]}>
-              <Icon size={22} color={accent.text} strokeWidth={1.5} />
+            <View style={styles.actions}>
+              <View style={[styles.iconChip, { backgroundColor: accent.wash }]}>
+                <Icon size={22} color={accent.text} strokeWidth={1.5} />
+              </View>
+              <HeaderButton
+                label="Edit habit"
+                onPress={() => router.push({ pathname: '/habit/edit', params: { id } })}
+                icon={<Pencil size={18} color={t.textPrimary} strokeWidth={1.8} />}
+              />
             </View>
           }
         />
@@ -210,11 +240,17 @@ export default function HabitDetail() {
 
         {history ? (
           <Card style={styles.recent}>
-            <Text variant="label">Last 4 weeks</Text>
+            <View>
+              <Text variant="label">Last 4 weeks</Text>
+              <Text variant="caption" color={t.textFaint}>
+                Forgot to log one? Tap the day.
+              </Text>
+            </View>
             <RecentDays
               logs={history.logs}
-              today={todayQuery.data?.localDate ?? todayLocalDate(timezone)}
+              today={today}
               color={accent.base}
+              onPressDay={changeDay}
             />
           </Card>
         ) : null}
@@ -243,6 +279,13 @@ export default function HabitDetail() {
           </Text>
         </Touchable>
       </ScrollView>
+
+      <LogAmountSheet
+        habit={changing?.then ?? null}
+        day={changing ? dayName(changing.day, today) : undefined}
+        onClose={() => setChanging(null)}
+        onSave={(then, count) => setCount(then, count, changing?.day)}
+      />
     </SafeAreaView>
   );
 }
@@ -255,6 +298,7 @@ const makeStyles = (t: Theme) =>
       paddingTop: screen.top,
       paddingBottom: spacing['4xl'],
     },
+    actions: { flexDirection: 'row', gap: spacing.sm },
     // The height of the back arrow's target, so the two sit on one line.
     iconChip: {
       width: MIN_TAP_TARGET,

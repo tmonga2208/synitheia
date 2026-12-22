@@ -2,12 +2,11 @@ import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   addLocalDays,
-  asLocalDate,
   formatDayLabel,
   localWeekdayIndex,
   type LocalDate,
 } from '@synitheia/shared';
-import { Text } from '../components/primitives.js';
+import { Text, Touchable } from '../components/primitives.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import type { Theme } from '../theme/theme.js';
@@ -20,6 +19,8 @@ interface RecentDaysProps {
   logs: HabitHistory['logs'];
   today: LocalDate;
   color: string;
+  /** Tapping a day, to put it right. Days still to come cannot be tapped. */
+  onPressDay: (day: LocalDate) => void;
 }
 
 /**
@@ -30,7 +31,7 @@ interface RecentDaysProps {
  * and untouched days are an outline — the same three states as the History calendar,
  * so the two read alike.
  */
-export function RecentDays({ logs, today, color }: RecentDaysProps) {
+export function RecentDays({ logs, today, color, onPressDay }: RecentDaysProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -64,30 +65,32 @@ export function RecentDays({ logs, today, color }: RecentDaysProps) {
             const done = log?.complete === true;
             const some = !done && (log?.count ?? 0) > 0;
 
+            if (future) return <View key={day} style={styles.cellWrap} />;
+
             return (
-              <View
+              <Touchable
                 key={day}
                 style={styles.cellWrap}
-                accessible={!future}
-                accessibilityRole="text"
-                accessibilityLabel={`${formatDayLabel(asLocalDate(day))}: ${
+                hitSlop={spacing.xs}
+                accessibilityRole="button"
+                accessibilityLabel={`${formatDayLabel(day)}: ${
                   done ? 'done' : some ? 'partly done' : 'not done'
                 }`}
+                accessibilityHint="Changes that day"
+                onPress={() => onPressDay(day)}
               >
                 <View
                   style={[
                     styles.cell,
-                    future
-                      ? null
-                      : done
-                        ? { backgroundColor: color }
-                        : some
-                          ? { backgroundColor: color, opacity: 0.4 }
-                          : styles.empty,
+                    done
+                      ? { backgroundColor: color }
+                      : some
+                        ? { backgroundColor: color, opacity: 0.4 }
+                        : styles.empty,
                     day === today && styles.today,
                   ]}
                 />
-              </View>
+              </Touchable>
             );
           })}
         </View>

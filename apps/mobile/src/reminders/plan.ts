@@ -10,6 +10,8 @@ import {
   type TodayResponse,
 } from '@synitheia/shared';
 import type { WireReminder } from '../api/types.js';
+import { billWarnings, type WarnedBill } from './billWarnings.js';
+import { nameList } from './nameList.js';
 
 /**
  * Every reminder the app shows, planned in one place.
@@ -23,12 +25,13 @@ import type { WireReminder } from '../api/types.js';
  * Pure: the scheduler (schedule.ts) fetches, plans with this, and hands the result to the OS.
  */
 
-export type ReminderRoute = '/' | '/water' | '/nutrition' | '/expenses/new';
+export type ReminderRoute = '/' | '/water' | '/nutrition' | '/expenses/new' | '/subscriptions';
 
 /** Carried by every notification planned here, so it can be found, replaced and routed. */
 export interface ReminderNotificationData extends Record<string, unknown> {
   source: 'synitheia-reminder';
-  kind: ReminderKind;
+  /** 'bill' is a warning about one due tomorrow, which no one had to set. */
+  kind: ReminderKind | 'bill';
   /** The server's reminder, or null for a habit's own reminder time. */
   reminderId: string | null;
   habitId: string | null;
@@ -51,6 +54,8 @@ export interface PlanInput {
   reminders: WireReminder[];
   /** Today's numbers and habits. Habits carry their own reminder times. */
   today: TodayResponse | null;
+  /** Bills to warn about the day before. None when that is switched off. */
+  bills?: WarnedBill[];
   currency: string;
   horizonDays?: number;
   maxNotifications?: number;
@@ -185,13 +190,6 @@ function whole(n: number): string {
   return Math.round(n).toLocaleString('en-US');
 }
 
-/** "Walk", "Walk and Stretch", "Walk, Stretch and 2 more". */
-function stillToDo(names: string[]): string {
-  if (names.length === 1) return names[0]!;
-  if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
-}
-
 function habitBody(source: Source, state: DayState): string | null {
   if (source.habitId) {
     const habit = state.habits.find((h) => h.id === source.habitId);
@@ -209,7 +207,7 @@ function habitBody(source: Source, state: DayState): string | null {
 
   const done = total - left.length;
   if (done === 0) return `${total} ${total === 1 ? 'habit' : 'habits'} to do today.`;
-  return `${done} of ${total} habits done today. Still to do: ${stillToDo(left.map((h) => h.name))}.`;
+  return `${done} of ${total} habits done today. Still to do: ${nameList(left.map((h) => h.name))}.`;
 }
 
 /** The words for one occurrence, or null when there is nothing worth saying. */
@@ -285,5 +283,18 @@ export function planNotifications(input: PlanInput): PlannedNotification[] {
     }
   }
 
-  return planned.sort((a, b) => a.date.getTime() - b.date.getTime()).slice(0, max);
+  const soonestFirst = (a: PlannedNotification, b: PlannedNotification) =>
+    a.date.getTime() - b.date.getTime();
+
+  // Bills take their places first. There are few, and a day's hourly nudges about water must
+  // not push out the one about rent.
+  const bills = billWarnings({
+    now: input.now,
+    bills: input.bills ?? [],
+    currency: input.currency,
+    horizonDays: horizon,
+  });
+  const others = planned.sort(soonestFirst).slice(0, Math.max(0, max - bills.length));
+
+  return [...bills, ...others].sort(soonestFirst);
 }

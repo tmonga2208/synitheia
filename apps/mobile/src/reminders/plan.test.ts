@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { asLocalDate, type TodayResponse } from '@synitheia/shared';
 import type { WireReminder } from '../api/types.js';
+import type { WarnedBill } from './billWarnings.js';
 import { planNotifications, type PlanInput } from './plan.js';
 
 // Monday 26 October 2026, 09:00 on the device.
@@ -375,5 +376,37 @@ describe('interval reminders', () => {
 
   it('skips a daily reminder that has no time', () => {
     expect(plan({ reminders: [reminder({ time: null })] })).toEqual([]);
+  });
+});
+
+describe('bills', () => {
+  const netflix: WarnedBill = {
+    name: 'Netflix',
+    amountMinor: 64_900,
+    cycle: 'monthly',
+    anchorDay: 5,
+    anchorMonth: null,
+    nextDueDate: '2026-11-05',
+    autoPost: true,
+  };
+
+  it('are warned about among the reminders, in the order they come', () => {
+    const planned = plan({ bills: [netflix], reminders: [reminder({ time: '08:00' })] });
+    const at = planned.findIndex((p) => p.data.kind === 'bill');
+
+    expect(planned[at]!.date).toEqual(new Date(2026, 10, 4, 9, 0));
+    expect(planned[at - 1]!.date).toEqual(new Date(2026, 10, 4, 8, 0));
+    expect(planned[at + 1]!.date).toEqual(new Date(2026, 10, 5, 8, 0));
+  });
+
+  it('are never crowded out by reminders that come many times a day', () => {
+    const planned = plan({
+      bills: [netflix],
+      reminders: [reminder({ time: '10:00' }), reminder({ _id: 'b', time: '11:00' })],
+      maxNotifications: 3,
+    });
+
+    expect(planned).toHaveLength(3);
+    expect(planned.map((p) => p.data.kind)).toEqual(['water', 'water', 'bill']);
   });
 });

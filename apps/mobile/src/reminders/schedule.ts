@@ -2,6 +2,8 @@ import * as Notifications from 'expo-notifications';
 import type { TodayResponse } from '@synitheia/shared';
 import { hasSession, request } from '../api/client.js';
 import type { ListResponse, WireReminder } from '../api/types.js';
+import { billWarningsOn } from './billWarningPref.js';
+import type { WarnedBill } from './billWarnings.js';
 import { planNotifications, type PlannedNotification } from './plan.js';
 
 /**
@@ -67,6 +69,12 @@ async function currencyFor(background: boolean): Promise<string> {
   return knownCurrency;
 }
 
+/** The bills to warn about the day before; none, and no request, when that is switched off. */
+async function billsToWarnAbout(background: boolean): Promise<WarnedBill[]> {
+  if (!(await billWarningsOn())) return [];
+  return (await request<ListResponse<WarnedBill>>('/subscriptions', { background })).items;
+}
+
 async function runOnce(background: boolean): Promise<RefreshOutcome> {
   if (!(await hasSession())) return 'signed-out';
 
@@ -75,20 +83,22 @@ async function runOnce(background: boolean): Promise<RefreshOutcome> {
 
   let reminders: ListResponse<WireReminder>;
   let today: TodayResponse;
+  let bills: WarnedBill[];
   let currency: string;
   try {
-    [reminders, today, currency] = await Promise.all([
+    [reminders, today, bills, currency] = await Promise.all([
       request<ListResponse<WireReminder>>('/reminders', { background }),
       request<TodayResponse>('/today', { background }),
+      billsToWarnAbout(background),
       currencyFor(background),
     ]);
   } catch {
-    // Without both lists a plan would drop reminders. The ones already set stay.
+    // Without every list a plan would drop reminders. The ones already set stay.
     return 'failed';
   }
 
   await applyPlan(
-    planNotifications({ now: new Date(), reminders: reminders.items, today, currency }),
+    planNotifications({ now: new Date(), reminders: reminders.items, today, bills, currency }),
   );
   return 'scheduled';
 }

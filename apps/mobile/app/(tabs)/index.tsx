@@ -44,6 +44,7 @@ import { LogAmountSheet } from '../../src/habits/LogAmountSheet.js';
 import { useSourcePrefsMirror } from '../../src/sync/useSourcePrefsMirror.js';
 import { useHealthSync } from '../../src/health/useHealthSync.js';
 import { useAuth } from '../../src/store/auth.js';
+import { UpdateNotice } from '../../src/update/UpdateNotice.js';
 import { usePullRefresh } from '../../src/feedback/pullRefresh.js';
 import { MIN_TAP_TARGET, TAB_BAR_CLEARANCE, radius, spacing } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../../src/theme/ThemeProvider.js';
@@ -253,6 +254,8 @@ export default function Today() {
         <Text variant="body" color={t.textFaint} style={styles.subtitle}>
           {dayLine(data, currency)}
         </Text>
+
+        <UpdateNotice />
 
         {/* ─── Daily Flow ──────────────────────────────────────────────────── */}
         <View style={styles.ring}>

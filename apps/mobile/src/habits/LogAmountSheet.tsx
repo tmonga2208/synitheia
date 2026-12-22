@@ -30,16 +30,18 @@ interface Props {
   habit: TodayHabit | null;
   onClose: () => void;
   onSave: (habit: TodayHabit, count: number) => void;
+  /** The day being logged, when it is not today: "Yesterday", "Fri, Dec 18". */
+  day?: string;
 }
 
 const THUMB = 28;
 
 /**
- * Logging a measured habit by its real amount: drag to today's total, add a usual amount with
+ * Logging a measured habit by its real amount: drag to the day's total, add a usual amount with
  * one tap, or type it, then save it once. Replaces a "+" that only ever added 5 minutes or 500
  * steps. There is no ceiling: the slider's range grows with the amount after each change.
  */
-export function LogAmountSheet({ habit, onClose, onSave }: Props) {
+export function LogAmountSheet({ habit, onClose, onSave, day = 'Today' }: Props) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [value, setValue] = useState(0);
@@ -136,7 +138,7 @@ export function LogAmountSheet({ habit, onClose, onSave }: Props) {
             {habit.name}
           </Text>
           <Text variant="caption" color={t.textMuted}>
-            Today
+            {day}
           </Text>
 
           {/* The count is a field: any amount can be typed, not only what the slider reaches. */}
@@ -152,7 +154,7 @@ export function LogAmountSheet({ habit, onClose, onSave }: Props) {
               selectTextOnFocus
               selectionColor={accent.base}
               maxLength={7}
-              accessibilityLabel={`${habit.name} today, in ${unit || 'count'}`}
+              accessibilityLabel={`${habit.name}, ${day}, in ${unit || 'count'}`}
               style={[styles.valueInput, { color: t.textPrimary, borderBottomColor: accent.base }]}
             />
             <Text variant="title" color={t.textMuted}>
@@ -165,7 +167,7 @@ export function LogAmountSheet({ habit, onClose, onSave }: Props) {
             onLayout={(e: LayoutChangeEvent) => (width.current = e.nativeEvent.layout.width)}
             accessible
             accessibilityRole="adjustable"
-            accessibilityLabel={`${habit.name} today`}
+            accessibilityLabel={`${habit.name}, ${day}`}
             accessibilityValue={{ text: formatHabitProgress(habit, value) }}
             accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
             onAccessibilityAction={(e) =>
