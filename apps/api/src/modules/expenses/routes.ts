@@ -103,6 +103,11 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
       service.totalsFor(req.user, req.query.from as LocalDate, req.query.to as LocalDate),
   );
 
+  /** What the user usually does with each payee, for filling in a new expense or an import. */
+  api.get('/expenses/usual', { onRequest: [app.requireAuth] }, async (req) =>
+    service.usualFor(req.user),
+  );
+
   // ─── Categories ───────────────────────────────────────────────────────────
 
   api.get('/expense-categories', { onRequest: [app.requireAuth] }, async (req) => ({
@@ -323,7 +328,7 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
           // A statement with no date is filed as of now, not as of the epoch.
           occurredAt: c.occurredAt ?? draft.occurredAt ?? new Date(),
           ingestionId: req.params.id,
-        });
+        }, undefined, draft.merchant);
       });
 
       return reply.status(201).send({ expenses: created });

@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { forwardRef, useImperativeHandle, useState } from 'react';
 import { FlatList, Modal, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Contacts from 'expo-contacts';
-import { Check, UserPlus, X } from 'lucide-react-native';
+import { Check, X } from 'lucide-react-native';
 import {
   asMinor,
   formatMoney,
@@ -40,6 +40,11 @@ interface Props {
   onChange: (next: SplitState) => void;
 }
 
+export interface SplitWithHandle {
+  /** Pick who to split with. */
+  open: () => void;
+}
+
 /**
  * What the expense should actually record, given who paid.
  *
@@ -71,9 +76,9 @@ export function resolveExpense(
 /**
  * "Who else was in on this?"
  *
- * Optional, and collapsed to a single line until used — the overwhelming majority of
- * expenses are nobody's but yours, and a split UI that is always expanded taxes every
- * solo coffee to serve the occasional group dinner.
+ * Optional, and nothing at all until used: the form's own Split button opens it. The
+ * overwhelming majority of expenses are nobody's but yours, and a split UI that is always
+ * there taxes every solo coffee to serve the occasional group dinner.
  *
  * PRIVACY: we never read the contact book in bulk and never upload it. The picker asks
  * the OS for names, the user chooses individuals, and only those names (plus the
@@ -81,7 +86,10 @@ export function resolveExpense(
  * phone numbers, no emails, no addresses — we have no use for them, so we do not take
  * them.
  */
-export function SplitWith({ billMinor, currency, value, onChange }: Props) {
+export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
+  { billMinor, currency, value, onChange },
+  ref,
+) {
   const { people, payer } = value;
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -116,6 +124,8 @@ export function SplitWith({ billMinor, currency, value, onChange }: Props) {
     setPermissionError(null);
     setPicking(true);
   }
+
+  useImperativeHandle(ref, () => ({ open: () => void openPicker() }));
 
   /**
    * Re-split evenly across everyone at the table, INCLUDING you.
@@ -161,21 +171,9 @@ export function SplitWith({ billMinor, currency, value, onChange }: Props) {
   );
 
   return (
-    <View style={styles.wrap}>
-      {people.length === 0 ? (
-        <Touchable
-          style={styles.addRow}
-          onPress={() => void openPicker()}
-          accessibilityRole="button"
-          accessibilityLabel="Split this expense with people"
-        >
-          <UserPlus size={18} color={t.textMuted} strokeWidth={1.8} />
-          <Text variant="bodyMedium" color={t.textMuted}>
-            Split with people
-          </Text>
-        </Touchable>
-      ) : (
-        <>
+    <>
+      {people.length === 0 ? null : (
+        <View style={styles.wrap}>
           <Text variant="label" color={t.textMuted}>
             Split with
           </Text>
@@ -293,7 +291,7 @@ export function SplitWith({ billMinor, currency, value, onChange }: Props) {
               )}
             </Card>
           ) : null}
-        </>
+        </View>
       )}
 
       <ContactPicker
@@ -309,9 +307,9 @@ export function SplitWith({ billMinor, currency, value, onChange }: Props) {
           setSearch('');
         }}
       />
-    </View>
+    </>
   );
-}
+});
 
 function ContactPicker({
   visible,
@@ -456,12 +454,6 @@ const makeStyles = (t: Theme) => {
 
   return StyleSheet.create({
     wrap: { gap: spacing.sm },
-    addRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      minHeight: 44,
-    },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     person: {
       flexDirection: 'row',

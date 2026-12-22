@@ -3,6 +3,8 @@ import { Chip, Text } from '../components/primitives.js';
 import { spacing } from '../theme/theme.js';
 import { useTheme } from '../theme/ThemeProvider.js';
 
+export const SAVINGS_NOTE = 'Stays in your list, but not in what you spent.';
+
 /** Whether a payment was spent, or put aside: sent to family to keep, or moved to savings. */
 export function CountAs({ isSaving, onChange }: { isSaving: boolean; onChange: (isSaving: boolean) => void }) {
   const t = useTheme();
@@ -28,7 +30,7 @@ export function CountAs({ isSaving, onChange }: { isSaving: boolean; onChange: (
       </View>
       {isSaving ? (
         <Text variant="caption" color={t.textMuted}>
-          Stays in your list, but not in what you spent.
+          {SAVINGS_NOTE}
         </Text>
       ) : null}
     </View>

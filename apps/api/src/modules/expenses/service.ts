@@ -12,6 +12,8 @@ import {
   type Minor,
   type Participant,
   type UpdateExpenseInput,
+  usualExpenses,
+  type UsualExpenses,
 } from '@synitheia/shared';
 import { AppError } from '../../core/errors.js';
 import { rethrowTakenId, withClientId } from '../../core/clientId.js';
@@ -79,6 +81,8 @@ export async function createExpense(
    * until the next screen.
    */
   source?: DataSource,
+  /** The payee as the statement named it, when this was imported. */
+  importedMerchant: string | null = null,
 ): Promise<ExpenseHydrated> {
   const category = await resolveCategory(user.id, input.categoryId);
   const occurredAt = input.occurredAt ?? new Date();
@@ -91,6 +95,7 @@ export async function createExpense(
     categoryName: category.name,
     categoryColor: category.color,
     merchant: input.merchant ?? null,
+    importedMerchant,
     note: input.note ?? null,
     occurredAt,
     timezone: user.timezone,
@@ -545,6 +550,33 @@ export async function monthToDateTotal(
 ): Promise<Minor> {
   const { totalMinor } = await totalsFor(user, startOfLocalMonth(today), today);
   return totalMinor;
+}
+
+/** Enough to cover a year of monthly bills for someone who logs several expenses a day. */
+const USUAL_LOOKBACK = 1000;
+
+/** What this user usually does with a payment. See `usual.ts` in shared for the rules. */
+export async function usualFor(user: AuthedUser): Promise<UsualExpenses> {
+  const past = await ExpenseModel.find(
+    // One currency: an amount in another is not the same amount.
+    { userId: new Types.ObjectId(user.id), currency: user.currency },
+    { merchant: 1, importedMerchant: 1, amountMinor: 1, billAmountMinor: 1, paidBy: 1, categoryId: 1, isSaving: 1 },
+  )
+    .sort({ localDate: -1, occurredAt: -1 })
+    .limit(USUAL_LOOKBACK)
+    .lean();
+
+  return usualExpenses(
+    past.map((e) => ({
+      merchant: e.merchant ?? null,
+      importedMerchant: e.importedMerchant ?? null,
+      amountMinor: e.amountMinor,
+      billAmountMinor: e.billAmountMinor ?? null,
+      paidBy: e.paidBy ?? null,
+      categoryId: e.categoryId.toString(),
+      isSaving: e.isSaving === true,
+    })),
+  );
 }
 
 export async function listCategories(userId: string) {
