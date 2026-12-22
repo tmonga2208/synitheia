@@ -266,7 +266,7 @@ export default function ExpenseDetail() {
             {formatMoney(asMinor(e.amountMinor), e.currency)}
           </Text>
           {paidInFull !== null ? (
-            <Text variant="body" color={t.textMuted}>
+            <Text variant="body" color={t.textMuted} style={{ marginBottom: spacing.md }}>
               Your share of {formatMoney(asMinor(paidInFull), e.currency)} paid
             </Text>
           ) : null}
