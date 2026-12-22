@@ -1,5 +1,5 @@
 import { perServing, type Macros, type MealType } from './nutrition.js';
-import { byUse, payeeKey } from './usual.js';
+import { byUse, payeeKey, startsAWord } from './usual.js';
 
 /**
  * What the user usually eats, by counting what they logged before: the same dal rice most
@@ -58,6 +58,15 @@ export function mealsToOffer(
 ): UsualMeal[] {
   const eatenNow = (m: UsualMeal) => meal !== null && m.mealTypes.includes(meal);
   return [...usual.filter(eatenNow), ...usual.filter((m) => !eatenNow(m))].slice(0, limit);
+}
+
+/**
+ * Usual meals to offer for what has been typed so far. Unlike a payee, one typed in full is
+ * still offered: it is how its calories are filled in.
+ */
+export function suggestMeals(usual: readonly UsualMeal[], typed: string, limit = 3): UsualMeal[] {
+  const key = payeeKey(typed);
+  return usual.filter((meal) => startsAWord(key, payeeKey(meal.name))).slice(0, limit);
 }
 
 /**

@@ -33,11 +33,20 @@ export const usualMealsQuery = queryOptions({
   retry: false,
 });
 
-/** After any change to a meal: every day's list, Today, and the pages of past days. */
-export function refreshFood(client: QueryClient): Promise<unknown> {
-  return Promise.all(
-    [['food'], ['today'], ['day'], ['month']].map((queryKey) =>
-      client.invalidateQueries({ queryKey }),
-    ),
-  );
+/**
+ * After any change to a meal: every day's list, Today, and the pages of past days.
+ *
+ * The usual meals are counted again only when a screen next opens: done at once, the ones
+ * on offer would change places under a finger about to tap another.
+ */
+export async function refreshFood(client: QueryClient): Promise<void> {
+  const usual = usualMealsQuery.queryKey;
+  await client.invalidateQueries({ queryKey: usual, refetchType: 'none' });
+  await Promise.all([
+    client.invalidateQueries({
+      queryKey: ['food'],
+      predicate: (query) => query.queryKey[1] !== usual[1],
+    }),
+    ...[['today'], ['day'], ['month']].map((queryKey) => client.invalidateQueries({ queryKey })),
+  ]);
 }

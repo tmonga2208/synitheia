@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scaleMacros, type MealType } from './nutrition.js';
-import { mealToLog, mealsToOffer, usualMeals, type PastMeal } from './usual-meals.js';
+import { mealToLog, mealsToOffer, suggestMeals, usualMeals, type PastMeal } from './usual-meals.js';
 
 const meal = (name: string, mealType: MealType, calories: number, servings = 1): PastMeal => ({
   name,
@@ -62,6 +62,26 @@ describe('mealsToOffer', () => {
 
   it('offers only a few', () => {
     expect(mealsToOffer(usual, 'lunch', 2)).toHaveLength(2);
+  });
+});
+
+describe('suggestMeals', () => {
+  const twice = (name: string) => [meal(name, 'lunch', 400), meal(name, 'lunch', 400)];
+  const usual = usualMeals([...twice('Dal, rice & sabzi'), ...twice('Rajma chawal'), ...twice('Rice bowl')]);
+  const names = (typed: string) => suggestMeals(usual, typed).map((m) => m.name);
+
+  it('finds a usual meal by the start of any of its words', () => {
+    expect(names('ric')).toEqual(['Dal, rice & sabzi', 'Rice bowl']);
+    expect(names('dal rice')).toEqual(['Dal, rice & sabzi']);
+    expect(names('ice')).toEqual([]);
+  });
+
+  it('still offers a meal typed in full, whose calories are yet to be filled in', () => {
+    expect(names('Rajma chawal')).toEqual(['Rajma chawal']);
+  });
+
+  it('waits until something is typed', () => {
+    expect(names(' ')).toEqual([]);
   });
 });
 

@@ -267,9 +267,11 @@ export function HabitCard({
             }}
             // Guarded rather than `disabled`: Touchable dims disabled targets to 45%, and a
             // completed habit's check should read as an achievement, not a greyed-out control.
+            haptic={!readOnly}
             onPress={() => {
-              if (readOnly) return;
-              if (isCounter && onAdjust) onAdjust(habit);
+              // Only a status here, so a tap on it is a tap on the card.
+              if (readOnly) onPress(habit);
+              else if (isCounter && onAdjust) onAdjust(habit);
               else if (!habit.todayComplete) onLog(habit);
               else onUnlog?.(habit);
             }}

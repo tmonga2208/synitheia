@@ -249,6 +249,11 @@ export function recallPayment(
   };
 }
 
+/** Whether what was typed starts the name, or a word in it. Both as `payeeKey` gives them. */
+export function startsAWord(typedKey: string, nameKey: string): boolean {
+  return typedKey !== '' && ` ${nameKey}`.includes(` ${typedKey}`);
+}
+
 /** Payees to offer for what has been typed so far. None once the name is complete. */
 export function suggestPayees(
   payees: readonly UsualPayee[],
@@ -256,14 +261,10 @@ export function suggestPayees(
   limit = 3,
 ): (UsualPayee & { name: string })[] {
   const key = payeeKey(typed);
-  if (key === '') return [];
   return payees
     .filter(
       (p): p is UsualPayee & { name: string } =>
-        !p.statementOnly &&
-        p.name !== null &&
-        p.name !== typed.trim() &&
-        (p.key.startsWith(key) || p.key.includes(` ${key}`)),
+        !p.statementOnly && p.name !== null && p.name !== typed.trim() && startsAWord(key, p.key),
     )
     .slice(0, limit);
 }

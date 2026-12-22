@@ -9,6 +9,7 @@ import {
   mealToLog,
   mealsToOffer,
   scaleMacros,
+  suggestMeals,
   toLocalDate,
   todayLocalDate,
   type LocalDate,
@@ -95,12 +96,12 @@ export function MealForm({ entry, day = null }: { entry?: WireFoodEntry; day?: L
   // Black coffee is 0 kcal and may stay so, but a meal is not made one by an empty field.
   const valid = name.trim().length > 0 && (amounts.calories > 0 || source?.macros.calories === 0);
 
-  const usual = useQuery({ ...usualMealsQuery, enabled: !entry });
-  const empty = name.trim() === '' && calories.trim() === '';
+  const { data: known } = useQuery({ ...usualMealsQuery, enabled: !entry });
+  // Offered only while there are no calories: afterwards a tap would replace what was typed.
+  const usual = !entry && calories.trim() === '' ? (known?.items ?? []) : [];
+  const suggested = suggestMeals(usual, name);
   const again =
-    !entry && empty
-      ? mealsToOffer(usual.data?.items ?? [], fields.day === today ? mealType : null)
-      : [];
+    name.trim() === '' ? mealsToOffer(usual, fields.day === today ? mealType : null) : [];
 
   function fillIn(meal: UsualMeal) {
     Keyboard.dismiss();
@@ -176,15 +177,18 @@ export function MealForm({ entry, day = null }: { entry?: WireFoodEntry; day?: L
           />
 
           <Card style={styles.card}>
-            <Input
-              value={name}
-              onChangeText={(value) => set({ name: value })}
-              placeholder="What did you eat?"
-              accessibilityLabel="What did you eat?"
-              autoFocus={!entry}
-              maxLength={120}
-              returnKeyType="done"
-            />
+            <View style={styles.name}>
+              <Input
+                value={name}
+                onChangeText={(value) => set({ name: value })}
+                placeholder="What did you eat?"
+                accessibilityLabel="What did you eat?"
+                autoFocus={!entry}
+                maxLength={120}
+                returnKeyType="done"
+              />
+              <UsualMealChips meals={suggested} onPick={fillIn} />
+            </View>
 
             <Input
               // Named only once a serving is no longer the whole meal.
@@ -321,27 +325,40 @@ export function MealForm({ entry, day = null }: { entry?: WireFoodEntry; day?: L
             />
           </Card>
 
-          {/* Only while the form is empty: afterwards a tap would replace what was typed. */}
           {again.length > 0 ? (
             <View style={styles.again}>
               <Text variant="label" color={t.textMuted}>
                 Eat again
               </Text>
-              <View style={styles.pills}>
-                {again.map((meal) => (
-                  <Chip
-                    key={meal.name}
-                    label={`${meal.name} · ${Math.round(meal.macros.calories).toLocaleString()} kcal`}
-                    accessibilityLabel={`Fill in ${meal.name}, ${Math.round(meal.macros.calories)} kilocalories`}
-                    onPress={() => fillIn(meal)}
-                  />
-                ))}
-              </View>
+              <UsualMealChips meals={again} onPick={fillIn} />
             </View>
           ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+function UsualMealChips({
+  meals,
+  onPick,
+}: {
+  meals: readonly UsualMeal[];
+  onPick: (meal: UsualMeal) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  if (meals.length === 0) return null;
+  return (
+    <View style={styles.pills}>
+      {meals.map((meal) => (
+        <Chip
+          key={meal.name}
+          label={`${meal.name} · ${Math.round(meal.macros.calories).toLocaleString()} kcal`}
+          accessibilityLabel={`Fill in ${meal.name}, ${Math.round(meal.macros.calories)} kilocalories`}
+          onPress={() => onPick(meal)}
+        />
+      ))}
+    </View>
   );
 }
 
@@ -355,6 +372,7 @@ const makeStyles = (t: Theme) =>
       gap: spacing.base,
     },
     card: { gap: spacing.base },
+    name: { gap: spacing.sm },
     calories: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
     pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     // Tighter than a chip elsewhere, so the four meals share a line.
