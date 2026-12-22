@@ -19,6 +19,7 @@ import {
 import { Card, Text, Touchable } from './primitives.js';
 import { motion, radius, spacing } from '../theme/theme.js';
 import { useTheme } from '../theme/ThemeProvider.js';
+import { isStandIn } from '../today/pastDay.js';
 
 interface TimelineProps {
   events: PersonalEvent[];
@@ -240,6 +241,14 @@ export function Timeline({ events, timezone }: TimelineProps) {
     [timezone],
   );
 
+  /** "7:30 PM", or nothing for a meal or a habit added later, whose time was never given. */
+  const clock = (event: PersonalEvent): string | null => {
+    const at = toInstant(event.timestamp);
+    const addedLater =
+      (event.type === 'food.logged' || event.type === 'habit.completed') && isStandIn(at, timezone);
+    return addedLater ? null : time.format(at);
+  };
+
   const numbers = useMemo(() => new Intl.NumberFormat('en-US'), []);
 
   const buckets = useMemo<Bucket[]>(() => {
@@ -319,7 +328,7 @@ export function Timeline({ events, timezone }: TimelineProps) {
           onToggle={() =>
             setOpen((current) => (current === bucket.part.key ? null : bucket.part.key))
           }
-          time={time}
+          clock={clock}
           numbers={numbers}
         />
       ))}
@@ -331,13 +340,13 @@ function PartBlock({
   bucket,
   open,
   onToggle,
-  time,
+  clock,
   numbers,
 }: {
   bucket: Bucket;
   open: boolean;
   onToggle: () => void;
-  time: Intl.DateTimeFormat;
+  clock: (event: PersonalEvent) => string | null;
   numbers: Intl.NumberFormat;
 }) {
   const t = useTheme();
@@ -404,6 +413,7 @@ function PartBlock({
               };
               const sentence = line.value ? `${line.text}, ${line.value}` : line.text;
               const color = DOMAIN_COLOR[domainOf(event.type)];
+              const at = clock(event);
 
               return (
                 <View
@@ -411,12 +421,12 @@ function PartBlock({
                   style={styles.row}
                   accessible
                   accessibilityRole="text"
-                  accessibilityLabel={`${time.format(toInstant(event.timestamp))}. ${sentence}.${
+                  accessibilityLabel={`${at ? `${at}. ` : ''}${sentence}.${
                     inferred ? ' Detected automatically.' : ''
                   }`}
                 >
                   <Text variant="caption" color={t.textFaint} style={styles.time}>
-                    {time.format(toInstant(event.timestamp))}
+                    {at ?? '—'}
                   </Text>
 
                   <View

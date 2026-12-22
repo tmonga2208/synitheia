@@ -1,29 +1,17 @@
-import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, HandCoins, Repeat } from 'lucide-react-native';
+import { HandCoins, Repeat } from 'lucide-react-native';
 import { asMinor, formatMoney } from '@synitheia/shared';
-import { Text, Touchable } from './primitives.js';
 import { api } from '../api/client.js';
 import { useAuth } from '../store/auth.js';
-import { radius, spacing } from '../theme/theme.js';
-import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
-import { accentFor, type Theme } from '../theme/theme.js';
+import { LinkRow } from './LinkRow.js';
 
 /** OwedBanner's own accent — clay, distinct from Bills' mauve. */
 const OWED_ACCENT_COLOR = '#C08A7D';
+const BILLS_ACCENT_COLOR = '#A98DA9';
 
-/**
- * Shown only when somebody actually owes you something.
- *
- * A permanently-present "₹0 owed" row would be a standing reminder of a feature most
- * people use occasionally — clutter in exchange for nothing. It appears when it has
- * something to say and is invisible otherwise.
- */
 /** Recurring bills, reachable from where money lives. */
 export function BillsRow() {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
   const currency = useAuth((s) => s.user?.currency) ?? 'INR';
 
   const { data } = useQuery({
@@ -34,37 +22,30 @@ export function BillsRow() {
       ),
   });
 
-  const accent = accentFor('#A98DA9', t);
-
   return (
-    <Touchable
-      style={styles.banner}
-      onPress={() => router.push('/subscriptions')}
-      accessibilityRole="button"
+    <LinkRow
+      icon={Repeat}
+      color={BILLS_ACCENT_COLOR}
+      title="Bills & subscriptions"
+      detail={
+        data && data.activeCount > 0
+          ? `${formatMoney(asMinor(data.monthlyTotalMinor), currency)} a month · ${data.activeCount} ${data.activeCount === 1 ? 'bill' : 'bills'}`
+          : 'Netflix, rent, the gym — added on their due date'
+      }
       accessibilityLabel="Recurring bills and subscriptions"
-    >
-      <View style={[styles.icon, { backgroundColor: accent.wash }]}>
-        <Repeat size={16} color={accent.text} strokeWidth={1.8} />
-      </View>
-
-      <View style={{ flex: 1 }}>
-        <Text variant="bodyMedium">Bills & subscriptions</Text>
-        <Text variant="caption" color={t.textMuted}>
-          {data && data.activeCount > 0
-            ? `${formatMoney(asMinor(data.monthlyTotalMinor), currency)} a month · ${data.activeCount} ${data.activeCount === 1 ? 'bill' : 'bills'}`
-            : 'Netflix, rent, the gym — added on their due date'}
-        </Text>
-      </View>
-
-      <ChevronRight size={18} color={t.textFaint} strokeWidth={1.8} />
-    </Touchable>
+      onPress={() => router.push('/subscriptions')}
+    />
   );
 }
 
+/**
+ * Shown only when somebody actually owes you something.
+ *
+ * A permanently-present "₹0 owed" row would be a standing reminder of a feature most
+ * people use occasionally — clutter in exchange for nothing. It appears when it has
+ * something to say and is invisible otherwise.
+ */
 export function OwedBanner() {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const accent = accentFor(OWED_ACCENT_COLOR, t);
   const currency = useAuth((s) => s.user?.currency) ?? 'INR';
 
   const { data } = useQuery({
@@ -75,53 +56,16 @@ export function OwedBanner() {
   if (!data || data.totalMinor === 0) return null;
 
   const people = data.items.length;
+  const total = formatMoney(asMinor(data.totalMinor), currency);
 
   return (
-    <Touchable
-      style={styles.banner}
+    <LinkRow
+      icon={HandCoins}
+      color={OWED_ACCENT_COLOR}
+      title={`${total} owed to you`}
+      detail={people === 1 ? '1 split to settle' : `${people} splits to settle`}
+      accessibilityLabel={`${total} owed to you across ${people} splits. Open settle up.`}
       onPress={() => router.push('/expenses/owed')}
-      accessibilityRole="button"
-      accessibilityLabel={`${formatMoney(asMinor(data.totalMinor), currency)} owed to you across ${people} splits. Open settle up.`}
-    >
-      <View style={[styles.icon, { backgroundColor: accent.wash }]}>
-        <HandCoins size={16} color={accent.text} strokeWidth={1.8} />
-      </View>
-
-      <View style={{ flex: 1 }}>
-        <Text variant="bodyMedium">
-          {formatMoney(asMinor(data.totalMinor), currency)} owed to you
-        </Text>
-        <Text variant="caption" color={t.textMuted}>
-          {people === 1 ? '1 split to settle' : `${people} splits to settle`}
-        </Text>
-      </View>
-
-      <ChevronRight size={18} color={t.textFaint} strokeWidth={1.8} />
-    </Touchable>
+    />
   );
 }
-
-/**
- * Quiet rows rather than bordered cards: on Expenses they sit below the month's picture
- * and must not compete with it.
- */
-const makeStyles = (t: Theme) =>
-  StyleSheet.create({
-    banner: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.md,
-      minHeight: 44,
-      paddingVertical: spacing.sm,
-      paddingHorizontal: spacing.md,
-      borderRadius: radius.md,
-      backgroundColor: t.surface,
-    },
-    icon: {
-      width: 30,
-      height: 30,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-  });

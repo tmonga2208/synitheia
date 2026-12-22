@@ -11,59 +11,44 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Repeat, Trash2 } from 'lucide-react-native';
 import {
   CYCLE_LABEL,
+  asLocalDate,
   asMinor,
-  currencyMeta,
   formatMoney,
+  formatShortDayLabel,
   monthlyEquivalent,
-  parseMoneyInput,
-  type BillingCycle,
 } from '@synitheia/shared';
 import {
   Card,
-  Chip,
   EmptyState,
   ErrorState,
-  Input,
   Text,
   Touchable,
 } from '../src/components/primitives.js';
-import { FormSheet, SheetModal } from '../src/components/FormSheet.js';
+import { SheetModal } from '../src/components/FormSheet.js';
 import { SkeletonScreen } from '../src/components/Skeleton.js';
-import { WeekdayPicker } from '../src/components/WeekdayPicker.js';
-import { CATEGORIES_KEY, CategoryPicker } from '../src/expenses/CategoryPicker.js';
-import { usualQuery } from '../src/expenses/usual.js';
+import { BillForm, type WireSubscription } from '../src/bills/BillForm.js';
 import { api } from '../src/api/client.js';
-import { errorLine } from '../src/api/errorCopy.js';
-import type { ListResponse, WireCategory } from '../src/api/types.js';
+import { useBillWarnings } from '../src/reminders/useBillWarnings.js';
 import { useAuth } from '../src/store/auth.js';
 import { usePullRefresh } from '../src/feedback/pullRefresh.js';
 import { HeaderAdd, ScreenHeader } from '../src/components/ScreenHeader.js';
-import { screen, spacing, type as typeScale } from '../src/theme/theme.js';
+import { screen, spacing } from '../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../src/theme/ThemeProvider.js';
 import { accentFor, type Theme } from '../src/theme/theme.js';
 
 const SUBS_KEY = ['subscriptions'] as const;
 const ACCENT_COLOR = '#A98DA9';
 
-const CYCLES: BillingCycle[] = ['monthly', 'weekly', 'quarterly', 'yearly'];
-
-interface WireSubscription {
-  _id: string;
-  name: string;
-  amountMinor: number;
-  categoryName: string;
-  categoryColor: string;
-  cycle: BillingCycle;
-  anchorDay: number;
-  nextDueDate: string;
-  autoPost: boolean;
-}
-
 interface SubsResponse {
   items: WireSubscription[];
   monthlyTotalMinor: number;
   activeCount: number;
   nextDue: { name: string; amountMinor: number; dueDate: string } | null;
+}
+
+/** "Fri, Jan 1". As stored, "01-01" and "01-05" could be read either way round. */
+function dueDay(localDate: string): string {
+  return formatShortDayLabel(asLocalDate(localDate));
 }
 
 /**
@@ -83,7 +68,12 @@ export default function SubscriptionsScreen() {
   const ACCENT = accentFor(ACCENT_COLOR, t);
   const queryClient = useQueryClient();
   const currency = useAuth((s) => s.user?.currency) ?? 'INR';
-  const [adding, setAdding] = useState(false);
+  const warnings = useBillWarnings();
+
+  /** The bill in the form; none is a new one. Kept while the form fades out, so it holds still. */
+  const [form, setForm] = useState<{ open: boolean; bill?: WireSubscription }>({ open: false });
+  const add = () => setForm({ open: true });
+  const close = () => setForm((current) => ({ ...current, open: false }));
 
   const { data, error, isPending, refetch } = useQuery({
     queryKey: SUBS_KEY,
@@ -146,7 +136,7 @@ export default function SubscriptionsScreen() {
           overline="Recurring"
           overlineColor={ACCENT.text}
           title="Bills"
-          action={<HeaderAdd label="Add a bill" onPress={() => setAdding(true)} />}
+          action={<HeaderAdd label="Add a bill" onPress={add} />}
         />
 
         {data.items.length === 0 ? (
@@ -155,7 +145,7 @@ export default function SubscriptionsScreen() {
             title="No bills yet"
             body="Netflix, rent, the gym: add them once, and they're logged on their due date."
             actionLabel="Add a bill"
-            onAction={() => setAdding(true)}
+            onAction={add}
           />
         ) : (
           <>
@@ -174,20 +164,39 @@ export default function SubscriptionsScreen() {
               <Text variant="caption" color={t.textMuted}>
                 {data.activeCount === 1 ? '1 bill' : `${data.activeCount} bills`}
                 {data.nextDue
-                  ? ` · next: ${data.nextDue.name} on ${data.nextDue.dueDate.slice(5)}`
+                  ? ` · next: ${data.nextDue.name} on ${dueDay(data.nextDue.dueDate)}`
                   : ''}
               </Text>
+
+              <View style={styles.warnRow}>
+                <Text variant="body" style={{ flex: 1 }}>
+                  Tell me the day before
+                </Text>
+                <Switch
+                  value={warnings.on}
+                  onValueChange={warnings.change}
+                  trackColor={{ true: t.accent, false: t.border }}
+                  accessibilityLabel="Tell me the day before a bill is due"
+                />
+              </View>
             </Card>
 
             {data.items.map((sub) => (
               <Card key={sub._id} style={styles.row}>
-                <View style={styles.rowTop}>
+                <Touchable
+                  style={styles.rowTop}
+                  haptic={false}
+                  onPress={() => setForm({ open: true, bill: sub })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${sub.name}, ${formatMoney(asMinor(sub.amountMinor), currency)}, ${CYCLE_LABEL[sub.cycle]}`}
+                  accessibilityHint="Opens it to edit"
+                >
                   <View style={{ flex: 1 }}>
                     <Text variant="cardTitle" numberOfLines={1}>
                       {sub.name}
                     </Text>
                     <Text variant="caption" color={t.textMuted}>
-                      {CYCLE_LABEL[sub.cycle]} · due {sub.nextDueDate.slice(5)} ·{' '}
+                      {CYCLE_LABEL[sub.cycle]} · due {dueDay(sub.nextDueDate)} ·{' '}
                       {sub.categoryName}
                     </Text>
                   </View>
@@ -206,7 +215,7 @@ export default function SubscriptionsScreen() {
                       </Text>
                     ) : null}
                   </View>
-                </View>
+                </Touchable>
 
                 <View style={styles.rowBottom}>
                   {/*
@@ -238,198 +247,27 @@ export default function SubscriptionsScreen() {
                 </View>
               </Card>
             ))}
+
+            <Text variant="caption" color={t.textFaint} center>
+              Tap a bill to change it.
+            </Text>
           </>
         )}
       </ScrollView>
 
-      <SheetModal visible={adding} onClose={() => setAdding(false)}>
-        <AddBill
+      <SheetModal visible={form.open} onClose={close}>
+        <BillForm
+          bill={form.bill}
           currency={currency}
-          onClose={() => setAdding(false)}
-          onAdded={() => {
-            setAdding(false);
+          onClose={close}
+          onSaved={() => {
+            close();
             invalidate();
+            if (!form.bill) warnings.askIfWanted();
           }}
         />
       </SheetModal>
     </SafeAreaView>
-  );
-}
-
-function AddBill({
-  currency,
-  onClose,
-  onAdded,
-}: {
-  currency: string;
-  onClose: () => void;
-  onAdded: () => void;
-}) {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const [name, setName] = useState('');
-  const [amount, setAmount] = useState('');
-  const [cycle, setCycle] = useState<BillingCycle>('monthly');
-  const [day, setDay] = useState('1');
-  const [weekday, setWeekday] = useState(0);
-  const [categoryId, setCategoryId] = useState<string | null>(null);
-  const [autoPost, setAutoPost] = useState(true);
-
-  const categories = useQuery({
-    queryKey: CATEGORIES_KEY,
-    queryFn: () => api.get<ListResponse<WireCategory>>('/expense-categories'),
-  });
-
-  const items = categories.data?.items ?? [];
-  const usual = useQuery(usualQuery).data;
-  const chosen = categoryId ?? items.find((c) => c.name === 'Bills')?._id ?? items[0]?._id ?? null;
-
-  const amountMinor = parseMoneyInput(amount, currency);
-  const anchorDay = cycle === 'weekly' ? weekday : Number(day);
-  const dayOk =
-    cycle === 'weekly' || (Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 31);
-  // A quarterly or yearly bill is counted from this month, so the form says which.
-  const month = new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date());
-
-  const valid =
-    name.trim().length > 0 && amountMinor !== null && amountMinor > 0 && chosen !== null && dayOk;
-
-  const create = useMutation({
-    meta: { reportsOwnError: true },
-    mutationFn: () =>
-      api.post<unknown>('/subscriptions', {
-        name: name.trim(),
-        amountMinor,
-        categoryId: chosen,
-        cycle,
-        anchorDay,
-        // Quarterly and yearly bills need to know WHICH month, not just which day.
-        anchorMonth:
-          cycle === 'quarterly' || cycle === 'yearly'
-            ? new Date().getMonth() + 1
-            : undefined,
-        autoPost,
-      }),
-
-    onSuccess: onAdded,
-  });
-
-  return (
-    <FormSheet
-      title="Add a bill"
-      onClose={onClose}
-      error={create.error ? errorLine(create.error, 'Couldn’t add that bill') : null}
-      submitLabel="Add bill"
-      submitting={create.isPending}
-      disabled={!valid}
-      onSubmit={() => create.mutate()}
-    >
-      <Input
-        value={amount}
-        onChangeText={setAmount}
-        placeholder="0"
-        keyboardType="decimal-pad"
-        autoFocus
-        accessibilityLabel="Amount"
-        style={styles.amount}
-        leading={
-          <Text variant="heading" color={t.textFaint}>
-            {currencyMeta(currency).symbol}
-          </Text>
-        }
-        error={
-          amount.trim() !== '' && amountMinor === null ? 'That does not look like an amount' : null
-        }
-      />
-
-      <Input
-        value={name}
-        onChangeText={setName}
-        placeholder="What is it for?"
-        accessibilityLabel="Bill name"
-        returnKeyType="done"
-      />
-
-      <View style={styles.pills}>
-        {CYCLES.map((c) => (
-          <Chip
-            key={c}
-            style={styles.pill}
-            label={CYCLE_LABEL[c]}
-            selected={cycle === c}
-            onPress={() => setCycle(c)}
-            accessibilityLabel={CYCLE_LABEL[c]}
-          />
-        ))}
-      </View>
-
-      {cycle === 'weekly' ? (
-        <WeekdayPicker selected={[weekday]} onPress={setWeekday} />
-      ) : (
-        <View style={styles.dayField}>
-          <View style={styles.dayRow}>
-            <Text variant="body" color={t.textMuted} style={styles.dayLabel}>
-              {cycle === 'monthly'
-                ? 'Due each month on day'
-                : cycle === 'yearly'
-                  ? `Due each ${month} on day`
-                  : `Every 3 months from ${month}, on day`}
-            </Text>
-            <View style={styles.day}>
-              <Input
-                value={day}
-                onChangeText={setDay}
-                keyboardType="number-pad"
-                maxLength={2}
-                selectTextOnFocus
-                accessibilityLabel="Day of the month"
-                style={styles.dayInput}
-              />
-            </View>
-          </View>
-          {day !== '' && !dayOk ? (
-            <Text variant="caption" color={t.danger}>
-              Use a day from 1 to 31
-            </Text>
-          ) : null}
-          {/*
-            A 31st anchor is legal and correct: it bills on the last day of any
-            shorter month and returns to the 31st afterwards. Saying so here stops
-            people picking the 28th "to be safe" and being billed early all year.
-          */}
-          {dayOk && anchorDay > 28 ? (
-            <Text variant="caption" color={t.textMuted}>
-              Shorter months bill on their last day.
-            </Text>
-          ) : null}
-        </View>
-      )}
-
-      {/* Above the category, so what the app will do by itself is seen before saving. */}
-      <View style={styles.autoRow}>
-        <View style={styles.switchBox}>
-          <Switch
-            value={autoPost}
-            onValueChange={setAutoPost}
-            trackColor={{ true: t.accent, false: t.border }}
-            accessibilityLabel="Add this automatically on its due date"
-          />
-        </View>
-        <Text variant="caption" color={t.textMuted} style={{ flex: 1 }}>
-          {autoPost
-            ? 'Added to your expenses on its due date.'
-            : "You'll be asked before it's added."}
-        </Text>
-      </View>
-
-      <CategoryPicker
-        items={items}
-        usualIds={usual?.categoryIds ?? []}
-        value={chosen}
-        onChange={setCategoryId}
-        allowNew
-      />
-    </FormSheet>
   );
 }
 
@@ -458,13 +296,13 @@ const makeStyles = (t: Theme) =>
      */
     switchBox: { width: 64, marginRight: spacing.sm },
     delete: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-
-    amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
-    pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    pill: { paddingHorizontal: spacing.md },
-    dayField: { gap: spacing.sm },
-    dayRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-    dayLabel: { flex: 1 },
-    day: { width: 88 },
-    dayInput: { textAlign: 'center' },
+    warnRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      marginTop: spacing.base,
+      paddingTop: spacing.base,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: t.border,
+    },
   });

@@ -8,6 +8,7 @@ import type { TodayResponse } from '@synitheia/shared';
 import { EmptyState, ErrorState } from '../src/components/primitives.js';
 import { SkeletonScreen } from '../src/components/Skeleton.js';
 import { HabitCard, type TodayHabit } from '../src/components/HabitCard.js';
+import { habitOn } from '../src/habits/dayLog.js';
 import { lastSeven } from '../src/habits/lastSeven.js';
 import { api } from '../src/api/client.js';
 import type { HabitHistory, ListResponse, WireHabit } from '../src/api/types.js';
@@ -33,16 +34,7 @@ function merge(habits: WireHabit[], today: TodayResponse | undefined): TodayHabi
 
   return habits.map((habit) => {
     const logged = progress.get(habit._id);
-
-    return {
-      ...habit,
-      id: habit._id,
-      createdAt: new Date(habit.createdAt),
-      updatedAt: new Date(habit.updatedAt),
-      archivedAt: habit.archivedAt ? new Date(habit.archivedAt) : null,
-      todayCount: logged?.todayCount ?? 0,
-      todayComplete: logged?.todayComplete ?? false,
-    };
+    return { ...habitOn(habit, logged?.todayCount ?? 0), todayComplete: logged?.todayComplete ?? false };
   });
 }
 

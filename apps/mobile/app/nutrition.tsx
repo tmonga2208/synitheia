@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -5,13 +6,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Camera,
   PenLine,
+  Plus,
   Sparkles,
   Trash2,
   UtensilsCrossed,
 } from 'lucide-react-native';
-import type { Macros, MealType, TodayResponse } from '@synitheia/shared';
+import {
+  mealToLog,
+  mealsToOffer,
+  todayLocalDate,
+  type LocalDate,
+  type TodayResponse,
+  type UsualMeal,
+} from '@synitheia/shared';
 import {
   Card,
+  Chip,
   EmptyState,
   ErrorState,
   SectionHeader,
@@ -21,7 +31,17 @@ import {
 import { SkeletonScreen } from '../src/components/Skeleton.js';
 import { ProgressRing } from '../src/components/ProgressRing.js';
 import { WeekStrip } from '../src/components/WeekStrip.js';
+import { DayChip } from '../src/today/DayChip.js';
+import { dayInWords, isStandIn, mealTime } from '../src/today/pastDay.js';
 import { summarizeWeek, weekOf } from '../src/today/week.js';
+import {
+  foodQuery,
+  refreshFood,
+  usualMealsQuery,
+  type WireFoodEntry,
+} from '../src/food/food.js';
+import { MEALS, mealAt, mealLabel } from '../src/food/meals.js';
+import { showToast } from '../src/feedback/toast.js';
 import { api } from '../src/api/client.js';
 import { useAuth } from '../src/store/auth.js';
 import { usePullRefresh } from '../src/feedback/pullRefresh.js';
@@ -30,25 +50,7 @@ import { radius, screen, spacing } from '../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../src/theme/ThemeProvider.js';
 import { accentFor, type Theme } from '../src/theme/theme.js';
 
-const FOOD_KEY = ['food'] as const;
 const ACCENT_COLOR = '#B0917D';
-
-const MEAL_ORDER: MealType[] = ['breakfast', 'lunch', 'dinner', 'snack'];
-
-interface WireFoodEntry {
-  _id: string;
-  name: string;
-  mealType: MealType;
-  macros: Macros;
-  loggedAt: string;
-  /** 'inferred' when it came from a photo estimate rather than being typed. */
-  source: string;
-}
-
-interface FoodResponse {
-  items: WireFoodEntry[];
-  daily: { totals: Macros; entryCount: number };
-}
 
 /**
  * Nutrition, in detail.
@@ -68,10 +70,11 @@ export default function NutritionScreen() {
   const queryClient = useQueryClient();
   const timezone = useAuth((s) => s.user?.timezone) ?? 'UTC';
 
-  const { data, error, isPending, refetch } = useQuery({
-    queryKey: FOOD_KEY,
-    queryFn: () => api.get<FoodResponse>('/food'),
-  });
+  /** The day on screen. Null is today; another is picked to add or fix what was eaten then. */
+  const [day, setDay] = useState<LocalDate | null>(null);
+  const now = todayLocalDate(timezone);
+
+  const { data, error, isPending, refetch } = useQuery(foodQuery(day));
   const pull = usePullRefresh(refetch);
 
   /**
@@ -88,10 +91,30 @@ export default function NutritionScreen() {
   const remove = useMutation({
     meta: { failed: 'Couldn’t delete that meal' },
     mutationFn: (id: string) => api.delete<void>(`/food/${id}`),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: FOOD_KEY });
-      void queryClient.invalidateQueries({ queryKey: ['today'] });
+    onSettled: () => void refreshFood(queryClient),
+  });
+
+  const usualMeals = useQuery(usualMealsQuery);
+  const mealNow = day === null ? mealAt(new Date().getHours()) : null;
+  const again = mealsToOffer(usualMeals.data?.items ?? [], mealNow);
+
+  /** One tap adds the meal as it was last time, to the day on screen. */
+  const eatAgain = useMutation({
+    meta: { failed: 'Couldn’t add that meal' },
+    mutationFn: async (usual: UsualMeal) => {
+      const meal = mealToLog(usual, mealNow);
+      const { entry } = await api.post<{ entry: WireFoodEntry }>('/food', {
+        ...meal,
+        loggedAt: mealTime(day, meal.mealType, timezone),
+      });
+      return entry;
     },
+    onSuccess: (entry) =>
+      showToast({
+        message: `${entry.name} added to ${entry.mealType}${day === null ? '' : ` ${dayInWords(day, now)}`}`,
+        action: { label: 'Undo', onPress: () => remove.mutate(entry._id) },
+      }),
+    onSettled: () => void refreshFood(queryClient),
   });
 
   const time = new Intl.DateTimeFormat('en-US', {
@@ -100,7 +123,14 @@ export default function NutritionScreen() {
     timeZone: timezone,
   });
 
-  const header = <ScreenHeader overline="Today" overlineColor={ACCENT.text} title="Food" />;
+  const header = (
+    <ScreenHeader
+      title="Food"
+      action={<DayChip day={day} timezone={timezone} onChange={setDay} />}
+    />
+  );
+  // The forms open on the day this screen is on.
+  const onDay = day === null ? {} : { date: day };
 
   if (isPending) return <SkeletonScreen header={header} />;
 
@@ -121,7 +151,7 @@ export default function NutritionScreen() {
 
   const totals = data.daily.totals;
   const percent = (totals.calories / target) * 100;
-  const week = weekOf(today.data, (d) => d.calories, totals.calories);
+  const week = weekOf(today.data, (d) => d.calories, totals.calories, day);
   const usual = week ? summarizeWeek(week).usual : null;
 
   return (
@@ -173,7 +203,7 @@ export default function NutritionScreen() {
         <View style={styles.addActions}>
           <Touchable
             style={styles.addAction}
-            onPress={() => router.push('/food/photo')}
+            onPress={() => router.push({ pathname: '/food/photo', params: onDay })}
             accessibilityRole="button"
             accessibilityLabel="Photograph your meal"
           >
@@ -183,7 +213,7 @@ export default function NutritionScreen() {
 
           <Touchable
             style={styles.addAction}
-            onPress={() => router.push('/food/new')}
+            onPress={() => router.push({ pathname: '/food/new', params: onDay })}
             accessibilityRole="button"
             accessibilityLabel="Add a meal by hand"
           >
@@ -191,6 +221,26 @@ export default function NutritionScreen() {
             <Text variant="caption">Add by hand</Text>
           </Touchable>
         </View>
+
+        {again.length > 0 ? (
+          <View style={styles.again}>
+            <Text variant="label" color={t.textMuted}>
+              Eat again
+            </Text>
+            <View style={styles.againMeals}>
+              {again.map((meal) => (
+                <Chip
+                  key={meal.name}
+                  icon={<Plus size={13} color={t.textPrimary} strokeWidth={2} />}
+                  label={meal.name}
+                  disabled={eatAgain.isPending}
+                  accessibilityLabel={`Add ${meal.name}, ${Math.round(meal.macros.calories)} kilocalories`}
+                  onPress={() => eatAgain.mutate(meal)}
+                />
+              ))}
+            </View>
+          </View>
+        ) : null}
 
         {week ? (
           <Card style={styles.week}>
@@ -209,6 +259,8 @@ export default function NutritionScreen() {
               color={ACCENT.base}
               format={(kcal) => Math.round(kcal).toLocaleString()}
               describe={(kcal) => `${Math.round(kcal)} kilocalories`}
+              shown={day}
+              onSelect={(picked) => setDay(picked === now ? null : picked)}
             />
           </Card>
         ) : null}
@@ -216,13 +268,17 @@ export default function NutritionScreen() {
         {data.items.length === 0 ? (
           <EmptyState
             icon={<UtensilsCrossed size={26} color={t.onAccent} strokeWidth={1.6} />}
-            title="Nothing logged yet"
-            body="Photograph your plate and we'll estimate what's in it — or type a meal in yourself."
+            title={day === null ? 'Nothing logged yet' : `Nothing logged ${dayInWords(day, now)}`}
+            body={
+              day === null
+                ? "Photograph your plate and we'll estimate what's in it — or type a meal in yourself."
+                : 'Add what you ate, and it counts for that day.'
+            }
             actionLabel="Add a meal"
-            onAction={() => router.push('/food/new')}
+            onAction={() => router.push({ pathname: '/food/new', params: onDay })}
           />
         ) : (
-          MEAL_ORDER.map((meal) => {
+          MEALS.map((meal) => {
             const entries = data.items.filter((i) => i.mealType === meal);
             if (entries.length === 0) return null;
 
@@ -231,7 +287,7 @@ export default function NutritionScreen() {
             return (
               <View key={meal} style={styles.mealGroup}>
                 <SectionHeader
-                  title={meal[0]!.toUpperCase() + meal.slice(1)}
+                  title={mealLabel(meal)}
                   action={`${Math.round(kcal)} kcal`}
                 />
 
@@ -241,7 +297,16 @@ export default function NutritionScreen() {
                       key={entry._id}
                       style={[styles.entryRow, index > 0 && styles.divider]}
                     >
-                      <View style={{ flex: 1 }}>
+                      <Touchable
+                        style={styles.entry}
+                        haptic={false}
+                        onPress={() =>
+                          router.push({ pathname: '/food/edit', params: { id: entry._id, ...onDay } })
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel={`${entry.name}, ${Math.round(entry.macros.calories)} kilocalories`}
+                        accessibilityHint="Opens it to edit"
+                      >
                         <View style={styles.entryTitle}>
                           <Text variant="bodyMedium" numberOfLines={1}>
                             {entry.name}
@@ -264,10 +329,12 @@ export default function NutritionScreen() {
                           {Math.round(entry.macros.calories)} kcal ·{' '}
                           {Math.round(entry.macros.proteinG)}p ·{' '}
                           {Math.round(entry.macros.carbsG)}c ·{' '}
-                          {Math.round(entry.macros.fatG)}f{'  ·  '}
-                          {time.format(new Date(entry.loggedAt))}
+                          {Math.round(entry.macros.fatG)}f
+                          {isStandIn(new Date(entry.loggedAt), timezone)
+                            ? null
+                            : `  ·  ${time.format(new Date(entry.loggedAt))}`}
                         </Text>
-                      </View>
+                      </Touchable>
 
                       <Touchable
                         onPress={() => remove.mutate(entry._id)}
@@ -340,14 +407,16 @@ const makeStyles = (t: Theme) =>
       borderWidth: 1,
       borderColor: t.border,
     },
+    again: { gap: spacing.md, marginBottom: spacing.xl },
+    againMeals: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     mealGroup: { marginBottom: spacing.xl },
     entryRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: spacing.md,
-      paddingLeft: spacing.lg,
       paddingRight: spacing.sm,
     },
+    // The padding is inside, so the whole height of the row opens the meal.
+    entry: { flex: 1, paddingVertical: spacing.md, paddingLeft: spacing.lg },
     entryTitle: {
       flexDirection: 'row',
       alignItems: 'center',

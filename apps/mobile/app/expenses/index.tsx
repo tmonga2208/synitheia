@@ -32,6 +32,7 @@ import { MonthCalendar } from '../../src/expenses/MonthCalendar.js';
 import { PayeeStrip } from '../../src/expenses/PayeeStrip.js';
 import { PaymentRow } from '../../src/expenses/PaymentRow.js';
 import { MonthSkeleton } from '../../src/expenses/MonthSkeleton.js';
+import { WaitingImports } from '../../src/expenses/WaitingImports.js';
 import type { WireExpenseTotals } from '../../src/expenses/monthTotal.js';
 import { budgetLine } from '../../src/expenses/budgetLine.js';
 import {
@@ -260,6 +261,8 @@ export default function Expenses() {
         }
       >
         {header}
+
+        <WaitingImports />
 
         <View style={styles.monthBar}>
           <Touchable

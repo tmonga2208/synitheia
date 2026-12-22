@@ -1,26 +1,31 @@
-import type { TodayResponse, WeekDayTotals } from '@synitheia/shared';
+import type { LocalDate, TodayResponse, WeekDayTotals } from '@synitheia/shared';
 import type { WeekStripDay } from '../components/WeekStrip.js';
 
 /**
  * One tracker's last seven days, from the week Today already loaded.
  *
- * `live` replaces today's value: the week was fetched when Today last loaded, and a glass
- * logged since then is already in the tracker's own query. Null when the server sent no
- * totals (an older API), so the screen can leave the strip out rather than draw zeros.
+ * `live` replaces the value of the day on screen, today unless `liveDay` says otherwise: the
+ * week was fetched when Today last loaded, and a glass logged since then is already in the
+ * tracker's own query. Null when the server sent no totals (an older API), so the screen can
+ * leave the strip out rather than draw zeros.
  */
 export function weekOf(
   today: TodayResponse | undefined,
   pick: (totals: WeekDayTotals) => number,
   live?: number,
+  liveDay: LocalDate | null = null,
 ): WeekStripDay[] | null {
   const days = today?.weeklyFlow;
   if (!days || days.length === 0 || days.some((d) => !d.totals)) return null;
 
-  return days.map((d) => ({
-    localDate: d.localDate,
-    isToday: d.isToday,
-    value: d.isToday && live !== undefined ? live : pick(d.totals as WeekDayTotals),
-  }));
+  return days.map((d) => {
+    const shown = liveDay === null ? d.isToday : d.localDate === liveDay;
+    return {
+      localDate: d.localDate,
+      isToday: d.isToday,
+      value: shown && live !== undefined ? live : pick(d.totals as WeekDayTotals),
+    };
+  });
 }
 
 export interface WeekSummary {

@@ -24,6 +24,12 @@ describe('routeForNotification', () => {
     ).toBe('/');
   });
 
+  it('opens Bills for a bill that is due tomorrow', () => {
+    expect(
+      routeForNotification({ source: 'synitheia-reminder', kind: 'bill', route: '/subscriptions' }),
+    ).toBe('/subscriptions');
+  });
+
   it('opens Today for a suggestion, where its card is', () => {
     expect(routeForNotification({ suggestionId: '6a7025c8d36b5e0013390301' })).toBe('/');
   });

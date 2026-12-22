@@ -31,6 +31,8 @@ interface DateFieldProps {
   disabled?: boolean;
   /** A small chip reading "Today", for a form where the date is seldom changed. */
   compact?: boolean;
+  /** A calendar on that chip, where nothing around it says that it is a date. */
+  withIcon?: boolean;
 }
 
 const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -94,6 +96,7 @@ export function DateField({
   timezone,
   disabled = false,
   compact = false,
+  withIcon = false,
 }: DateFieldProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -170,6 +173,15 @@ export function DateField({
     <Chip
       style={{ paddingHorizontal: spacing.md }}
       label={daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : formatted.replace(/, \d{4}$/, '')}
+      icon={
+        withIcon ? (
+          <CalendarDays
+            size={14}
+            color={daysAgo === 0 ? t.textPrimary : t.onAccent}
+            strokeWidth={1.8}
+          />
+        ) : undefined
+      }
       selected={daysAgo !== 0}
       disabled={disabled}
       onPress={openPicker}

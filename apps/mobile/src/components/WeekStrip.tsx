@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
-import { asLocalDate, localWeekdayIndex } from '@synitheia/shared';
-import { Text } from './primitives.js';
+import { asLocalDate, localWeekdayIndex, type LocalDate } from '@synitheia/shared';
+import { Text, Touchable } from './primitives.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import type { Theme } from '../theme/theme.js';
@@ -28,6 +28,10 @@ interface WeekStripProps {
    * the point — eating past a calorie target is not an achievement.
    */
   highlightMet?: boolean;
+  /** The day the screen is on, when that is not today. */
+  shown?: LocalDate | null;
+  /** Tapping a bar opens that day. */
+  onSelect?: (day: LocalDate) => void;
 }
 
 const WEEKDAY_INITIAL = ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const;
@@ -56,6 +60,8 @@ export function WeekStrip({
   describe,
   compact,
   highlightMet = true,
+  shown = null,
+  onSelect,
 }: WeekStripProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -69,26 +75,24 @@ export function WeekStrip({
   return (
     <View style={styles.row}>
       {days.map((day) => {
-        const weekday = localWeekdayIndex(asLocalDate(day.localDate));
+        const localDate = asLocalDate(day.localDate);
+        const weekday = localWeekdayIndex(localDate);
+        const current = shown === null ? day.isToday : day.localDate === shown;
         const share = Math.min(1, day.value / ceiling);
         const met = highlightMet && target != null && target > 0 && day.value >= target;
         // A logged day never disappears into the track, however small it was.
         const height = day.value > 0 ? Math.max(compact ? 4 : 6, share * plot) : 0;
 
-        return (
-          <View
-            key={day.localDate}
-            style={styles.column}
-            accessible
-            accessibilityRole="text"
-            accessibilityLabel={`${WEEKDAY_NAME[weekday]}${day.isToday ? ', today' : ''}: ${
-              day.value > 0 ? describe(day.value) : 'nothing logged'
-            }`}
-          >
+        const label = `${WEEKDAY_NAME[weekday]}${day.isToday ? ', today' : ''}: ${
+          day.value > 0 ? describe(day.value) : 'nothing logged'
+        }`;
+
+        const bar = (
+          <>
             {compact ? null : (
               <Text
                 variant="caption"
-                color={day.isToday ? t.textPrimary : t.textMuted}
+                color={current ? t.textPrimary : t.textMuted}
                 style={styles.value}
                 numberOfLines={1}
               >
@@ -108,7 +112,7 @@ export function WeekStrip({
                   {
                     height,
                     backgroundColor: color,
-                    opacity: met || day.isToday ? 1 : 0.55,
+                    opacity: met || current ? 1 : 0.55,
                   },
                 ]}
               />
@@ -116,12 +120,37 @@ export function WeekStrip({
             {compact ? null : (
               <Text
                 variant="caption"
-                color={day.isToday ? t.textPrimary : t.textFaint}
+                color={current ? t.textPrimary : t.textFaint}
                 style={styles.weekday}
               >
                 {WEEKDAY_INITIAL[weekday]}
               </Text>
             )}
+          </>
+        );
+
+        return onSelect ? (
+          <Touchable
+            key={day.localDate}
+            style={styles.column}
+            haptic={false}
+            accessibilityRole="button"
+            accessibilityState={{ selected: current }}
+            accessibilityLabel={label}
+            accessibilityHint="Shows that day"
+            onPress={() => onSelect(localDate)}
+          >
+            {bar}
+          </Touchable>
+        ) : (
+          <View
+            key={day.localDate}
+            style={styles.column}
+            accessible
+            accessibilityRole="text"
+            accessibilityLabel={label}
+          >
+            {bar}
           </View>
         );
       })}

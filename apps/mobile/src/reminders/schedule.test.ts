@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   getPermissionsAsync: vi.fn(),
   request: vi.fn(),
   hasSession: vi.fn(),
+  getItem: vi.fn(),
+}));
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: mocks.getItem },
 }));
 
 vi.mock('expo-notifications', () => ({
@@ -69,8 +74,20 @@ function scheduledWith(identifier: string, data: Record<string, unknown>) {
   return { identifier, content: { title: 't', body: 'b', data }, trigger: null };
 }
 
+const NETFLIX = {
+  _id: '6a7025c8d36b5e0013390401',
+  name: 'Netflix',
+  amountMinor: 64_900,
+  cycle: 'monthly',
+  anchorDay: 5,
+  anchorMonth: null,
+  nextDueDate: '2026-11-05',
+  autoPost: true,
+};
+
 function answer(path: string): unknown {
   if (path === '/reminders') return { items: [WATER] };
+  if (path === '/subscriptions') return { items: [] };
   if (path === '/today') return TODAY;
   if (path === '/me') return { user: { currency: 'INR' }, preferences: null };
   throw new Error(`unexpected ${path}`);
@@ -86,6 +103,7 @@ beforeEach(async () => {
   mocks.getPermissionsAsync.mockReset().mockResolvedValue({ granted: true, canAskAgain: true });
   mocks.request.mockReset().mockImplementation(async (path: string) => answer(path));
   mocks.hasSession.mockReset().mockResolvedValue(true);
+  mocks.getItem.mockReset().mockResolvedValue(null);
 
   vi.resetModules();
   schedule = await import('./schedule.js');
@@ -169,6 +187,28 @@ describe('refreshReminders', () => {
     expect(mocks.request).not.toHaveBeenCalledWith('/me', expect.anything());
   });
 
+  it('warns the day before a bill is due', async () => {
+    mocks.request.mockImplementation(async (path: string) =>
+      path === '/subscriptions' ? { items: [NETFLIX] } : answer(path),
+    );
+
+    await schedule.refreshReminders();
+
+    const titles = mocks.scheduleNotificationAsync.mock.calls.map(
+      (call) => (call[0] as { content: { title: string } }).content.title,
+    );
+    expect(titles).toContain('Netflix is due tomorrow');
+  });
+
+  it('does not look at the bills once their warnings are switched off', async () => {
+    mocks.getItem.mockImplementation(async (key: string) =>
+      key === 'synitheia.bill-warnings' ? 'off' : null,
+    );
+
+    expect(await schedule.refreshReminders()).toBe('scheduled');
+    expect(mocks.request).not.toHaveBeenCalledWith('/subscriptions', expect.anything());
+  });
+
   it('without notification permission, touches nothing and says so', async () => {
     mocks.getPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: false });
     mocks.getAllScheduledNotificationsAsync.mockResolvedValue([
@@ -209,8 +249,8 @@ describe('refreshReminders', () => {
 
     const reminderFetches = mocks.request.mock.calls.filter((call) => call[0] === '/reminders');
     expect(reminderFetches).toHaveLength(2);
-    // Two requests per run go out together (/reminders and /today); two runs never overlap.
-    expect(most).toBeLessThanOrEqual(3);
+    // A run's requests go out together (reminders, today, bills, currency); two runs never overlap.
+    expect(most).toBeLessThanOrEqual(4);
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(28);
   });
 });

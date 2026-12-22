@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Trash2 } from 'lucide-react-native';
-import { formatClockTime, type CreateReminderInput, type ReminderKind } from '@synitheia/shared';
+import { formatClockTime, type ReminderKind } from '@synitheia/shared';
 import {
   Button,
   Card,
@@ -32,6 +32,7 @@ import {
   askForNotifications,
   type NotificationAccess,
 } from '../src/reminders/permission.js';
+import { reminderChanges, type ReminderFields } from '../src/reminders/reminderEdit.js';
 import { requestReminderRefresh } from '../src/reminders/schedule.js';
 import { useNotificationAccess } from '../src/reminders/useNotificationAccess.js';
 import { usePullRefresh } from '../src/feedback/pullRefresh.js';
@@ -72,7 +73,9 @@ export default function Reminders() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const queryClient = useQueryClient();
-  const [composing, setComposing] = useState(false);
+  /** The reminder in the form; none is a new one. Kept while the form fades out, so it holds still. */
+  const [form, setForm] = useState<{ open: boolean; reminder?: WireReminder }>({ open: false });
+  const compose = () => setForm({ open: true });
   const [access, setAccess] = useNotificationAccess();
 
   /**
@@ -144,23 +147,36 @@ export default function Reminders() {
     },
   });
 
-  const create = useMutation({
+  const save = useMutation({
     meta: { reportsOwnError: true },
-    mutationFn: (input: CreateReminderInput) =>
-      api.post<{ reminder: WireReminder }>('/reminders', input),
+    mutationFn: async (fields: ReminderFields) => {
+      if (!form.reminder) {
+        await api.post<unknown>('/reminders', {
+          ...fields,
+          label: fields.label.trim(),
+          repeat: 'daily',
+          enabled: true,
+        });
+        return;
+      }
+      const changes = reminderChanges(form.reminder, fields);
+      if (Object.keys(changes).length > 0) {
+        await api.patch<unknown>(`/reminders/${form.reminder._id}`, changes);
+      }
+    },
 
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: REMINDERS_KEY });
-      setComposing(false);
+      closeForm();
       // The moment someone sets a reminder is the moment to ask if it may reach them.
-      unblock('ask');
+      if (!form.reminder) unblock('ask');
     },
   });
 
-  function closeComposer() {
-    setComposing(false);
-    // Otherwise the last failure would greet the next new reminder.
-    create.reset();
+  function closeForm() {
+    setForm((current) => ({ ...current, open: false }));
+    // Otherwise the last failure would greet the next reminder opened.
+    save.reset();
   }
 
   function confirmDelete(reminder: WireReminder) {
@@ -174,7 +190,7 @@ export default function Reminders() {
     <ScreenHeader
       overline="On this device"
       title="Reminders"
-      action={<HeaderAdd label="Add a reminder" onPress={() => setComposing(true)} />}
+      action={<HeaderAdd label="Add a reminder" onPress={compose} />}
     />
   );
 
@@ -235,20 +251,27 @@ export default function Reminders() {
             title="No reminders yet"
             body="Pick a time, and Synítheia reminds you with how your day is going: water so far, habits still to do. They arrive even when you're offline."
             actionLabel="+ Add a reminder"
-            onAction={() => setComposing(true)}
+            onAction={compose}
           />
         ) : (
           <View style={styles.list}>
             {reminders.map((reminder) => (
               <Card key={reminder._id} style={styles.reminder}>
-                <View style={styles.reminderCopy}>
+                <Touchable
+                  style={styles.reminderCopy}
+                  haptic={false}
+                  onPress={() => setForm({ open: true, reminder })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${reminder.label}, ${describe(reminder)}`}
+                  accessibilityHint="Opens it to edit"
+                >
                   <Text variant="cardTitle" numberOfLines={1}>
                     {reminder.label}
                   </Text>
                   <Text variant="caption" color={t.textFaint}>
                     {describe(reminder)}
                   </Text>
-                </View>
+                </Touchable>
 
                 <Switch
                   value={reminder.enabled}
@@ -271,63 +294,76 @@ export default function Reminders() {
               </Card>
             ))}
 
+            <Text variant="caption" color={t.textFaint} center>
+              Tap a reminder to change it.
+            </Text>
           </View>
         )}
       </ScrollView>
 
-      <SheetModal visible={composing} onClose={closeComposer}>
-        <NewReminder
-          saving={create.isPending}
-          error={create.error ? errorLine(create.error, 'Couldn’t save this reminder') : null}
-          onClose={closeComposer}
-          onSubmit={(input) => create.mutate(input)}
+      <SheetModal visible={form.open} onClose={closeForm}>
+        <ReminderForm
+          reminder={form.reminder}
+          saving={save.isPending}
+          error={save.error ? errorLine(save.error, 'Couldn’t save this reminder') : null}
+          onClose={closeForm}
+          onSubmit={(fields) => save.mutate(fields)}
         />
       </SheetModal>
     </SafeAreaView>
   );
 }
 
-function NewReminder({
+/** A reminder, new or being changed. */
+function ReminderForm({
+  reminder,
   saving,
   error,
   onClose,
   onSubmit,
 }: {
+  reminder?: WireReminder;
   saving: boolean;
   error: string | null;
   onClose: () => void;
-  onSubmit: (input: CreateReminderInput) => void;
+  onSubmit: (fields: ReminderFields) => void;
 }) {
+  const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [label, setLabel] = useState('');
-  const [kind, setKind] = useState<ReminderKind>('custom');
-  const [time, setTime] = useState('19:30');
-  const [weekdays, setWeekdays] = useState<number[]>([]);
+  const [label, setLabel] = useState(reminder?.label ?? '');
+  const [kind, setKind] = useState<ReminderKind>(reminder?.kind ?? 'custom');
+  const [time, setTime] = useState(reminder?.time ?? '19:30');
+  const [weekdays, setWeekdays] = useState<number[]>(reminder?.weekdays ?? []);
   const [daysOpen, setDaysOpen] = useState(false);
+  const throughTheDay = reminder?.repeat === 'interval';
 
   return (
     <FormSheet
-      title="New reminder"
+      title={reminder ? 'Edit reminder' : 'New reminder'}
       onClose={onClose}
       error={error}
-      submitLabel="Add reminder"
+      submitLabel={reminder ? 'Save' : 'Add reminder'}
       submitting={saving}
       disabled={label.trim() === ''}
-      onSubmit={() =>
-        onSubmit({ kind, label: label.trim(), repeat: 'daily', time, weekdays, enabled: true })
-      }
+      onSubmit={() => onSubmit({ label, kind, time, weekdays })}
     >
       <Input
         value={label}
         onChangeText={setLabel}
         placeholder="Remind me to…"
         accessibilityLabel="What to remind you about"
-        autoFocus
+        autoFocus={!reminder}
         maxLength={80}
         returnKeyType="done"
       />
 
-      <ClockField value={time} onChange={setTime} />
+      {throughTheDay ? (
+        <Text variant="body" color={t.textMuted}>
+          {describe(reminder)}
+        </Text>
+      ) : (
+        <ClockField value={time} onChange={setTime} />
+      )}
 
       <View style={styles.pills}>
         {KINDS.map((value) => (
@@ -342,17 +378,19 @@ function NewReminder({
         ))}
       </View>
 
-      <Extras>
-        <Extra
-          label={repeatLabel(weekdays)}
-          selected={daysOpen || weekdays.length > 0}
-          accessibilityLabel={`Repeats: ${repeatLabel(weekdays)}. Tap to change.`}
-          onPress={() => {
-            Keyboard.dismiss();
-            setDaysOpen((open) => !open);
-          }}
-        />
-      </Extras>
+      {throughTheDay ? null : (
+        <Extras>
+          <Extra
+            label={repeatLabel(weekdays)}
+            selected={daysOpen || weekdays.length > 0}
+            accessibilityLabel={`Repeats: ${repeatLabel(weekdays)}. Tap to change.`}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDaysOpen((open) => !open);
+            }}
+          />
+        </Extras>
+      )}
 
       {daysOpen ? (
         <WeekdayPicker
@@ -382,7 +420,13 @@ const makeStyles = (t: Theme) =>
       alignItems: 'center',
       gap: spacing.md,
     },
-    reminderCopy: { flex: 1, gap: spacing.xs },
+    // As tall as the card's other controls, so the whole of it opens the reminder.
+    reminderCopy: {
+      flex: 1,
+      gap: spacing.xs,
+      minHeight: MIN_TAP_TARGET,
+      justifyContent: 'center',
+    },
     iconButton: {
       width: MIN_TAP_TARGET,
       height: MIN_TAP_TARGET,

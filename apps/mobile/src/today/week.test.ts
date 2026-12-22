@@ -37,6 +37,19 @@ describe('weekOf', () => {
     expect(days?.map((d) => d.value)).toEqual([1500, 750]);
   });
 
+  it('uses the live value for an earlier day when that is the day on screen', () => {
+    const days = weekOf(
+      today([
+        { localDate: '2026-10-29' as never, percent: 0, isToday: false, totals: totals(1500) },
+        { localDate: '2026-10-30' as never, percent: 0, isToday: true, totals: totals(250) },
+      ]),
+      (t) => t.waterMl,
+      1750,
+      '2026-10-29' as never,
+    );
+    expect(days?.map((d) => d.value)).toEqual([1750, 250]);
+  });
+
   it('is null when the server sent no totals, so no strip of zeros is drawn', () => {
     expect(
       weekOf(

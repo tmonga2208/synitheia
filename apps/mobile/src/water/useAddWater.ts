@@ -1,14 +1,22 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { formatVolume } from '@synitheia/shared';
+import { formatVolume, type LocalDate } from '@synitheia/shared';
 import { api, isQueued } from '../api/client.js';
 import { newObjectId } from '../offline/ids.js';
-import { WATER_KEY, hideGlass, refetchWater, showGlass } from './waterCache.js';
+import { useAuth } from '../store/auth.js';
+import { WATER_HOUR, momentOn } from '../today/pastDay.js';
+import { hideGlass, refetchWater, showGlass, waterKey } from './waterCache.js';
+
+function userTimezone(): string {
+  return useAuth.getState().user?.timezone ?? 'UTC';
+}
 
 interface Glass {
   id: string;
   amountMl: number;
   /** When it was tapped: a glass sent after midnight still counts for the day it was drunk. */
   loggedAt: string;
+  /** The earlier day it is for; null for today. */
+  day: LocalDate | null;
 }
 
 /**
@@ -17,8 +25,10 @@ interface Glass {
  * The glass shows at once, with its final id, so it can be removed before it reaches the
  * server. Offline it waits on the phone and is sent on the way back online; if the server
  * refuses it, it leaves the screen and the failure is reported (app/_layout.tsx).
+ *
+ * @param day an earlier day to add to, for a glass that was forgotten.
  */
-export function useAddWater(): (amountMl: number) => void {
+export function useAddWater(day: LocalDate | null = null): (amountMl: number) => void {
   const queryClient = useQueryClient();
 
   const add = useMutation({
@@ -30,16 +40,16 @@ export function useAddWater(): (amountMl: number) => void {
         `${formatVolume(amountMl)} of water`,
       ),
 
-    onMutate: async ({ id, amountMl, loggedAt }: Glass) => {
+    onMutate: async ({ id, amountMl, loggedAt, day: on }: Glass) => {
       await Promise.all([
-        queryClient.cancelQueries({ queryKey: WATER_KEY }),
+        queryClient.cancelQueries({ queryKey: waterKey(on), exact: true }),
         queryClient.cancelQueries({ queryKey: ['today'] }),
       ]);
-      showGlass(queryClient, { _id: id, amountMl, loggedAt });
+      showGlass(queryClient, { _id: id, amountMl, loggedAt }, on);
     },
 
-    onError: (_error, { id, amountMl }) => {
-      hideGlass(queryClient, { _id: id, amountMl, loggedAt: '' });
+    onError: (_error, { id, amountMl, loggedAt, day: on }) => {
+      hideGlass(queryClient, { _id: id, amountMl, loggedAt }, on);
     },
 
     // Still on the phone: the screen already shows it, and the sync refetches when it lands.
@@ -48,6 +58,8 @@ export function useAddWater(): (amountMl: number) => void {
     },
   });
 
-  return (amountMl: number) =>
-    add.mutate({ id: newObjectId(), amountMl, loggedAt: new Date().toISOString() });
+  return (amountMl: number) => {
+    const at = day === null ? new Date() : momentOn(day, userTimezone(), WATER_HOUR);
+    add.mutate({ id: newObjectId(), amountMl, loggedAt: at.toISOString(), day });
+  };
 }
