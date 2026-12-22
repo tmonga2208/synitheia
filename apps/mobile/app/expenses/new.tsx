@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   ScrollView,
@@ -48,7 +49,6 @@ import {
   resolveExpense,
   resplit,
   type SplitState,
-  type SplitWithHandle,
 } from '../../src/components/SplitWith.js';
 import { CATEGORIES_KEY, CategoryPicker } from '../../src/expenses/CategoryPicker.js';
 import { CountAs, SAVINGS_NOTE } from '../../src/expenses/CountAs.js';
@@ -162,7 +162,7 @@ export default function NewExpense() {
   const [pickedCategoryId, setPickedCategoryId] = useState<string | null>(null);
   const [pickedSaving, setPickedSaving] = useState<boolean | null>(null);
   const [split, setSplit] = useState<SplitState>({ people: [], payer: null });
-  const splitRef = useRef<SplitWithHandle>(null);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -220,6 +220,7 @@ export default function NewExpense() {
   const categoryId =
     pickedCategoryId ?? categoryItems.find((c) => c._id === recalled?.categoryId)?._id ?? null;
   const isSaving = pickedSaving ?? recalled?.isSaving ?? false;
+  const regulars = usual?.regulars ?? [];
   const suggestions = usual ? suggestPayees(usual.payees, merchant) : [];
 
   /**
@@ -465,6 +466,7 @@ export default function NewExpense() {
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
           {/* Every block below brings its own top margin, so the header adds none. */}
@@ -484,7 +486,10 @@ export default function NewExpense() {
                   label="Import"
                   selected={importing}
                   accessibilityLabel="Import from a screenshot, message or statement"
-                  onPress={() => setImporting((on) => !on)}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setImporting((on) => !on);
+                  }}
                 />
               )
             }
@@ -627,6 +632,7 @@ export default function NewExpense() {
                     setError(null);
                   }}
                   keyboardType="decimal-pad"
+                  autoFocus
                   placeholder="0"
                   accessibilityLabel={split.people.length > 0 ? 'Total bill' : 'Amount'}
                   style={styles.amount}
@@ -701,9 +707,12 @@ export default function NewExpense() {
                   <Chip
                     style={styles.detail}
                     label="Split"
-                    selected={split.people.length > 0}
+                    selected={splitOpen}
                     accessibilityLabel="Split this expense with people"
-                    onPress={() => splitRef.current?.open()}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setSplitOpen((open) => split.people.length > 0 || !open);
+                    }}
                   />
                   <Chip
                     style={styles.detail}
@@ -731,13 +740,15 @@ export default function NewExpense() {
                   />
                 ) : null}
 
-                <SplitWith
-                  ref={splitRef}
-                  billMinor={billMinor}
-                  currency={currency}
-                  value={split}
-                  onChange={setSplit}
-                />
+                {splitOpen ? (
+                  <SplitWith
+                    billMinor={billMinor}
+                    currency={currency}
+                    value={split}
+                    onChange={setSplit}
+                    usualPeople={usual?.people ?? []}
+                  />
+                ) : null}
 
                 {billMinor !== null && billMinor > 0 && categoryId === null ? (
                   <Text variant="caption" color={t.textMuted}>
@@ -752,6 +763,30 @@ export default function NewExpense() {
                   onPress={() => create.mutate()}
                 />
               </Card>
+
+              {/* Only while the form is empty: afterwards a tap would replace what was typed. */}
+              {regulars.length > 0 && amount.trim() === '' && merchant.trim() === '' ? (
+                <View style={styles.again}>
+                  <Text variant="label" color={t.textMuted}>
+                    Add again
+                  </Text>
+                  <View style={styles.pills}>
+                    {regulars.map((regular) => (
+                      <Chip
+                        key={regular.name}
+                        label={`${regular.name} · ${formatMoney(asMinor(regular.amountMinor), currency)}`}
+                        accessibilityLabel={`Fill in ${regular.name}, ${formatMoney(asMinor(regular.amountMinor), currency)}`}
+                        onPress={() => {
+                          Keyboard.dismiss();
+                          setMerchant(regular.name);
+                          changeAmount(moneyInputValue(regular.amountMinor, currency));
+                          setError(null);
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
             </>
           )}
         </ScrollView>
@@ -1005,6 +1040,7 @@ const makeStyles = (t: Theme) =>
     },
     card: { marginTop: spacing.xl, gap: spacing.base },
     fieldLabel: { marginBottom: spacing.sm },
+    again: { gap: spacing.md, marginTop: spacing.xl },
     payee: { gap: spacing.sm },
     amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
     // Set apart from the categories above: these are extras, not another choice to make.

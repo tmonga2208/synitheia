@@ -560,7 +560,7 @@ export async function usualFor(user: AuthedUser): Promise<UsualExpenses> {
   const past = await ExpenseModel.find(
     // One currency: an amount in another is not the same amount.
     { userId: new Types.ObjectId(user.id), currency: user.currency },
-    { merchant: 1, importedMerchant: 1, amountMinor: 1, billAmountMinor: 1, paidBy: 1, categoryId: 1, isSaving: 1 },
+    { merchant: 1, importedMerchant: 1, amountMinor: 1, billAmountMinor: 1, paidBy: 1, participants: 1, categoryId: 1, isSaving: 1 },
   )
     .sort({ localDate: -1, occurredAt: -1 })
     .limit(USUAL_LOOKBACK)
@@ -572,7 +572,8 @@ export async function usualFor(user: AuthedUser): Promise<UsualExpenses> {
       importedMerchant: e.importedMerchant ?? null,
       amountMinor: e.amountMinor,
       billAmountMinor: e.billAmountMinor ?? null,
-      paidBy: e.paidBy ?? null,
+      paidBy: e.paidBy ? { name: e.paidBy.name, contactId: e.paidBy.contactId ?? null } : null,
+      participants: e.participants.map((p) => ({ name: p.name, contactId: p.contactId ?? null })),
       categoryId: e.categoryId.toString(),
       isSaving: e.isSaving === true,
     })),

@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useState } from 'react';
+import { useState } from 'react';
 import { FlatList, Modal, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Contacts from 'expo-contacts';
@@ -9,8 +9,9 @@ import {
   parseMoneyInput,
   splitEvenly,
   type Minor,
+  type UsualPerson,
 } from '@synitheia/shared';
-import { Button, Card, Chip, Input, Text, Touchable } from './primitives.js';
+import { Button, Chip, Input, Text, Touchable } from './primitives.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import { accentFor, type Theme } from '../theme/theme.js';
@@ -38,11 +39,8 @@ interface Props {
   currency: string;
   value: SplitState;
   onChange: (next: SplitState) => void;
-}
-
-export interface SplitWithHandle {
-  /** Pick who to split with. */
-  open: () => void;
+  /** People split with before, offered as one tap each. */
+  usualPeople: readonly UsualPerson[];
 }
 
 /**
@@ -76,7 +74,7 @@ export function resolveExpense(
 /**
  * "Who else was in on this?"
  *
- * Optional, and nothing at all until used: the form's own Split button opens it. The
+ * Optional, and shown inside the form only once its Split button is tapped. The
  * overwhelming majority of expenses are nobody's but yours, and a split UI that is always
  * there taxes every solo coffee to serve the occasional group dinner.
  *
@@ -86,10 +84,7 @@ export function resolveExpense(
  * phone numbers, no emails, no addresses — we have no use for them, so we do not take
  * them.
  */
-export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
-  { billMinor, currency, value, onChange },
-  ref,
-) {
+export function SplitWith({ billMinor, currency, value, onChange, usualPeople }: Props) {
   const { people, payer } = value;
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -101,18 +96,15 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
   // latter, and the id is what lets the same person be recognised across expenses.
   const [contacts, setContacts] = useState<Contacts.ExistingContact[]>([]);
   const [search, setSearch] = useState('');
-  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [denied, setDenied] = useState(false);
 
   async function openPicker() {
     const { granted } = await Contacts.requestPermissionsAsync();
 
-    if (!granted) {
-      setPermissionError(
-        'Contacts access is needed to pick who you split this with. You can also add a name by hand.',
-      );
-      setPicking(true);
-      return;
-    }
+    // Typing a name still works, so this stays in the form rather than opening an empty list.
+    setDenied(!granted);
+    if (!granted) return;
 
     // Names only. We ask for the minimum the picker needs to be usable.
     const { data } = await Contacts.getContactsAsync({
@@ -121,11 +113,8 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
     });
 
     setContacts(data.filter((c) => Boolean(c.name)));
-    setPermissionError(null);
     setPicking(true);
   }
-
-  useImperativeHandle(ref, () => ({ open: () => void openPicker() }));
 
   /**
    * Re-split evenly across everyone at the table, INCLUDING you.
@@ -143,11 +132,21 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
     return next.map((p, i) => ({ ...p, shareMinor: shares[i + 1] ?? 0 }));
   }
 
+  const isOnSplit = (who: string) =>
+    people.some((p) => p.name.trim().toLowerCase() === who.trim().toLowerCase());
+
   function addPerson(person: { name: string; contactId: string | null }) {
     if (people.some((p) => p.contactId !== null && p.contactId === person.contactId)) {
       return;
     }
     onChange({ ...value, people: rebalance([...people, { ...person, shareMinor: 0 }]) });
+  }
+
+  function addTyped() {
+    const typed = name.trim();
+    if (typed === '') return;
+    if (!isOnSplit(typed)) addPerson({ name: typed, contactId: null });
+    setName('');
   }
 
   function removePerson(index: number) {
@@ -170,50 +169,87 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
     (c.name ?? '').toLowerCase().includes(search.trim().toLowerCase()),
   );
 
+  const offered = usualPeople.filter((p) => !isOnSplit(p.name));
+
   return (
-    <>
-      {people.length === 0 ? null : (
-        <View style={styles.wrap}>
-          <Text variant="label" color={t.textMuted}>
-            Split with
-          </Text>
+    <View style={styles.panel}>
+      <Text variant="label" color={t.textMuted}>
+        Split with
+      </Text>
 
-          <View style={styles.chips}>
-            {people.map((person, i) => (
-              <Touchable
-                key={`${person.contactId ?? person.name}:${i}`}
-                style={styles.person}
-                onPress={() => removePerson(i)}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${person.name} from this split`}
-              >
-                <Text variant="caption" color={accent.text}>
-                  {person.name}
-                </Text>
-                <Text variant="caption" color={t.textFaint}>
-                  {formatMoney(asMinor(person.shareMinor), currency)}
-                </Text>
-                <X size={13} color={t.textFaint} strokeWidth={2} />
-              </Touchable>
-            ))}
+      <View style={styles.chips}>
+        {people.map((person, i) => (
+          <Touchable
+            key={`${person.contactId ?? person.name}:${i}`}
+            style={styles.person}
+            onPress={() => removePerson(i)}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${person.name} from this split`}
+          >
+            <Text variant="caption" color={accent.text}>
+              {person.name}
+            </Text>
+            <Text variant="caption" color={t.textFaint}>
+              {formatMoney(asMinor(person.shareMinor), currency)}
+            </Text>
+            <X size={13} color={t.textFaint} strokeWidth={2} />
+          </Touchable>
+        ))}
 
-            <Chip
-              label="+ Add"
-              accent={accent.text}
-              onPress={() => void openPicker()}
-              accessibilityLabel="Add another person"
-            />
-          </View>
+        {offered.map((person) => (
+          <Chip
+            key={`usual:${person.name}`}
+            label={person.name}
+            accent={accent.text}
+            onPress={() => addPerson(person)}
+            accessibilityLabel={`Split with ${person.name}`}
+          />
+        ))}
+      </View>
 
+      <View style={styles.add}>
+        <View style={{ flex: 1 }}>
+          <Input
+            value={name}
+            onChangeText={setName}
+            placeholder="Add a name"
+            accessibilityLabel="Add a person by name"
+            maxLength={80}
+            autoCorrect={false}
+            returnKeyType="done"
+            submitBehavior="submit"
+            onSubmitEditing={addTyped}
+          />
+        </View>
+        {/* One button: it adds what was typed, or with nothing typed, opens the list. */}
+        {name.trim() === '' ? (
+          <Chip
+            label="Contacts"
+            accessibilityLabel="Pick from your contacts"
+            onPress={() => void openPicker()}
+          />
+        ) : (
+          <Button label="Add" fullWidth={false} onPress={addTyped} />
+        )}
+      </View>
+
+      {denied ? (
+        <Text variant="caption" color={t.textMuted}>
+          Contacts access is off for Synítheia. You can still type a name.
+        </Text>
+      ) : null}
+
+      {people.length > 0 ? (
+        <>
           {/*
             Who actually paid the venue.
-            
+
             The default is you, because it usually is. But when a friend picks up the bill,
             the expense must record YOUR SHARE, not the whole thing — you never had the
             ₹1,000, and logging it would quadruple your Friday spending on a meal someone
             else bought.
           */}
-          <Text variant="label" color={t.textMuted} style={{ marginTop: spacing.md }}>
+          <Text variant="label" color={t.textMuted}>
             Who paid?
           </Text>
 
@@ -246,60 +282,22 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
             })}
           </View>
 
+          {/* When someone else paid, your share is the only number that becomes an expense. */}
           {billMinor !== null ? (
-            <Card style={styles.summary} elevated={false}>
-              {payer === null ? (
-                <>
-                  <View style={styles.summaryRow}>
-                    <Text variant="caption" color={t.textMuted}>
-                      Your share
-                    </Text>
-                    <Text variant="bodyMedium">
-                      {formatMoney(asMinor(myShare), currency)}
-                    </Text>
-                  </View>
-                  <View style={styles.summaryRow}>
-                    <Text variant="caption" color={t.textMuted}>
-                      Owed to you
-                    </Text>
-                    <Text variant="bodyMedium" color={accent.text}>
-                      {formatMoney(asMinor(owed), currency)}
-                    </Text>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <View style={styles.summaryRow}>
-                    <Text variant="caption" color={t.textMuted}>
-                      {payer.name} paid
-                    </Text>
-                    <Text variant="bodyMedium" color={t.textMuted}>
-                      {formatMoney(asMinor(billMinor), currency)}
-                    </Text>
-                  </View>
-
-                  {/* The only number that becomes an expense. */}
-                  <View style={[styles.summaryRow, styles.summaryTotal]}>
-                    <Text variant="caption" color={t.textMuted}>
-                      Logged as your expense
-                    </Text>
-                    <Text variant="cardTitle">
-                      {formatMoney(asMinor(myShare), currency)}
-                    </Text>
-                  </View>
-                </>
-              )}
-            </Card>
+            <Text variant="caption" color={t.textMuted}>
+              {payer === null
+                ? `Your share ${formatMoney(asMinor(myShare), currency)} · Owed to you ${formatMoney(asMinor(owed), currency)}`
+                : `${payer.name} paid ${formatMoney(billMinor, currency)} · Only your ${formatMoney(asMinor(myShare), currency)} is added`}
+            </Text>
           ) : null}
-        </View>
-      )}
+        </>
+      ) : null}
 
       <ContactPicker
         visible={picking}
         contacts={filtered}
         search={search}
         onSearch={setSearch}
-        permissionError={permissionError}
         selectedIds={people.map((p) => p.contactId).filter((id): id is string => id !== null)}
         onPick={(person) => addPerson(person)}
         onClose={() => {
@@ -307,16 +305,15 @@ export const SplitWith = forwardRef<SplitWithHandle, Props>(function SplitWith(
           setSearch('');
         }}
       />
-    </>
+    </View>
   );
-});
+}
 
 function ContactPicker({
   visible,
   contacts,
   search,
   onSearch,
-  permissionError,
   selectedIds,
   onPick,
   onClose,
@@ -325,12 +322,10 @@ function ContactPicker({
   contacts: Contacts.ExistingContact[];
   search: string;
   onSearch: (v: string) => void;
-  permissionError: string | null;
   selectedIds: string[];
   onPick: (p: { name: string; contactId: string | null }) => void;
   onClose: () => void;
 }) {
-  const [manual, setManual] = useState('');
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
 
@@ -359,90 +354,50 @@ function ContactPicker({
             </Touchable>
           </View>
 
-          {/* Always available, so a denied or empty contact book is never a dead end. */}
-          <View style={styles.manual}>
-            <View style={{ flex: 1 }}>
-              <Input
-                value={manual}
-                onChangeText={setManual}
-                placeholder="Add a name"
-                accessibilityLabel="Add a person by name"
-                returnKeyType="done"
-                onSubmitEditing={() => {
-                  if (manual.trim().length === 0) return;
-                  onPick({ name: manual.trim(), contactId: null });
-                  setManual('');
-                }}
-              />
-            </View>
+          <Input
+            value={search}
+            onChangeText={onSearch}
+            placeholder="Search"
+            accessibilityLabel="Search contacts"
+            autoCorrect={false}
+            autoCapitalize="none"
+          />
 
-            <Button
-              label="Add"
-              fullWidth={false}
-              disabled={manual.trim().length === 0}
-              onPress={() => {
-                onPick({ name: manual.trim(), contactId: null });
-                setManual('');
-              }}
-            />
-          </View>
-
-          {permissionError ? (
-            <Text variant="caption" color={t.textMuted} style={styles.permission}>
-              {permissionError}
-            </Text>
-          ) : (
-            <>
-              <Text variant="label" color={t.textMuted} style={styles.divider}>
-                From your contacts
+          <FlatList
+            data={contacts}
+            keyExtractor={(c) => c.id ?? c.name ?? ''}
+            keyboardShouldPersistTaps="handled"
+            style={styles.list}
+            ListEmptyComponent={
+              <Text variant="caption" color={t.textFaint} style={styles.empty}>
+                No matching contacts.
               </Text>
+            }
+            renderItem={({ item }) => {
+              const chosen = item.id !== undefined && selectedIds.includes(item.id);
 
-              <Input
-                value={search}
-                onChangeText={onSearch}
-                placeholder="Search"
-                accessibilityLabel="Search contacts"
-                autoCorrect={false}
-                autoCapitalize="none"
-              />
-
-              <FlatList
-                data={contacts}
-                keyExtractor={(c) => c.id ?? c.name ?? ''}
-                keyboardShouldPersistTaps="handled"
-                style={styles.list}
-                ListEmptyComponent={
-                  <Text variant="caption" color={t.textFaint} style={styles.empty}>
-                    No matching contacts.
+              return (
+                <Touchable
+                  style={styles.contact}
+                  onPress={() => onPick({ name: item.name!, contactId: item.id ?? null })}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: chosen }}
+                  accessibilityLabel={item.name}
+                >
+                  <Text
+                    variant="bodyMedium"
+                    color={chosen ? t.textFaint : t.textPrimary}
+                    style={{ flex: 1 }}
+                  >
+                    {item.name}
                   </Text>
-                }
-                renderItem={({ item }) => {
-                  const chosen = item.id !== undefined && selectedIds.includes(item.id);
-
-                  return (
-                    <Touchable
-                      style={styles.contact}
-                      onPress={() => onPick({ name: item.name!, contactId: item.id ?? null })}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: chosen }}
-                      accessibilityLabel={item.name}
-                    >
-                      <Text
-                        variant="bodyMedium"
-                        color={chosen ? t.textFaint : t.textPrimary}
-                        style={{ flex: 1 }}
-                      >
-                        {item.name}
-                      </Text>
-                      {chosen ? (
-                        <Check size={18} color={t.accent} strokeWidth={2.2} />
-                      ) : null}
-                    </Touchable>
-                  );
-                }}
-              />
-            </>
-          )}
+                  {chosen ? (
+                    <Check size={18} color={t.accent} strokeWidth={2.2} />
+                  ) : null}
+                </Touchable>
+              );
+            }}
+          />
         </SafeAreaView>
       </SafeAreaProvider>
     </Modal>
@@ -453,7 +408,14 @@ const makeStyles = (t: Theme) => {
   const accent = accentFor(SPLIT_ACCENT_COLOR, t);
 
   return StyleSheet.create({
-    wrap: { gap: spacing.sm },
+    panel: {
+      gap: spacing.md,
+      padding: spacing.base,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    add: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     person: {
       flexDirection: 'row',
@@ -466,20 +428,6 @@ const makeStyles = (t: Theme) => {
       borderColor: accent.base,
       backgroundColor: accent.wash,
     },
-    summary: {
-      gap: spacing.xs,
-      backgroundColor: t.surfaceRaised,
-      borderRadius: radius.md,
-      marginTop: spacing.md,
-    },
-    summaryRow: { flexDirection: 'row', justifyContent: 'space-between' },
-    summaryTotal: {
-      borderTopWidth: 1,
-      borderTopColor: t.border,
-      paddingTop: spacing.sm,
-      marginTop: spacing.xs,
-    },
-
     // A full-screen replacement (Modal, not transparent, no scrim) — this is the screen
     // background, not a sheet floating over one.
     sheet: { flex: 1, backgroundColor: t.bg, paddingHorizontal: spacing.lg },
@@ -497,14 +445,6 @@ const makeStyles = (t: Theme) => {
       justifyContent: 'center',
       marginRight: -spacing.md,
     },
-    permission: { marginTop: spacing.lg },
-    manual: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      marginBottom: spacing.xl,
-    },
-    divider: { marginBottom: spacing.sm },
     list: { marginTop: spacing.sm },
     empty: { paddingVertical: spacing.xl, textAlign: 'center' },
     contact: {

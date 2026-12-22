@@ -7,6 +7,18 @@ import { paidInFullMinor } from './expense.js';
  * draft that the user still has to save, so a wrong guess is a tap to fix, not a wrong row.
  */
 
+/** Someone an expense was split with. */
+export interface UsualPerson {
+  name: string;
+  contactId: string | null;
+}
+
+/** An expense worth offering to add again. */
+export interface RegularExpense {
+  name: string;
+  amountMinor: number;
+}
+
 /** The parts of a past expense this reads. */
 export interface PastExpense {
   merchant: string | null;
@@ -14,7 +26,8 @@ export interface PastExpense {
   importedMerchant?: string | null;
   amountMinor: number;
   billAmountMinor?: number | null;
-  paidBy?: unknown;
+  paidBy?: UsualPerson | null;
+  participants?: readonly UsualPerson[];
   categoryId: string;
   isSaving?: boolean | null;
 }
@@ -49,6 +62,10 @@ export interface UsualExpenses {
   payees: UsualPayee[];
   /** Most used first. */
   categoryIds: string[];
+  /** Who expenses are split with, most often first. */
+  people: UsualPerson[];
+  /** Paid more than once lately, most often first. */
+  regulars: RegularExpense[];
 }
 
 /** What to fill in for a payment. */
@@ -64,8 +81,10 @@ const RECENT = 5;
 const RECENT_SAVINGS = 3;
 const MAX_PAYEES = 300;
 const MAX_PAYMENTS = 10;
-/** Categories follow what the user does now, not what they did two years ago. */
-const CATEGORY_WINDOW = 100;
+/** Categories and regulars follow what the user does now, not what they did two years ago. */
+const LATELY = 100;
+const MAX_PEOPLE = 6;
+const MAX_REGULARS = 4;
 
 /**
  * "BLUE TOKAI*" and "Blue Tokai 40291837" are the same place. Case and punctuation go, and
@@ -92,6 +111,42 @@ function byUse(ids: readonly string[]): string[] {
   const counts = new Map<string, number>();
   for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+}
+
+function usualPeople(past: readonly PastExpense[]): UsualPerson[] {
+  // By name: the same friend may be a contact on one expense and typed in on another.
+  const known = new Map<string, UsualPerson>();
+  const seen: string[] = [];
+  for (const expense of past) {
+    for (const person of [...(expense.participants ?? []), ...(expense.paidBy ? [expense.paidBy] : [])]) {
+      const name = person.name.trim();
+      const key = name.toLowerCase();
+      if (key === '') continue;
+      seen.push(key);
+      const before = known.get(key);
+      if (!before) known.set(key, { name, contactId: person.contactId });
+      else before.contactId ??= person.contactId;
+    }
+  }
+  return byUse(seen).slice(0, MAX_PEOPLE).map((key) => known.get(key)!);
+}
+
+function regularExpenses(past: readonly PastExpense[]): RegularExpense[] {
+  const groups = new Map<string, PastExpense[]>();
+  for (const expense of past) {
+    const key = payeeKey(expense.merchant);
+    // Someone else paid, so there is no payment of the user's to repeat.
+    if (key === '' || expense.paidBy) continue;
+    groups.set(key, [...(groups.get(key) ?? []), expense]);
+  }
+  return [...groups.values()]
+    .filter((expenses) => expenses.length > 1)
+    .sort((a, b) => b.length - a.length)
+    .slice(0, MAX_REGULARS)
+    .map((expenses) => ({
+      name: expenses[0]!.merchant!.trim(),
+      amountMinor: majority(expenses.slice(0, RECENT).map((e) => e.amountMinor)) ?? expenses[0]!.amountMinor,
+    }));
 }
 
 /** @param past newest first. */
@@ -154,7 +209,9 @@ export function usualExpenses(past: readonly PastExpense[]): UsualExpenses {
 
   return {
     payees,
-    categoryIds: byUse(past.slice(0, CATEGORY_WINDOW).map((e) => e.categoryId)),
+    categoryIds: byUse(past.slice(0, LATELY).map((e) => e.categoryId)),
+    people: usualPeople(past),
+    regulars: regularExpenses(past.slice(0, LATELY)),
   };
 }
 

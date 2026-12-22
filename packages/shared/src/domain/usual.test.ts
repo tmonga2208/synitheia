@@ -102,6 +102,31 @@ describe('usualExpenses', () => {
   });
 });
 
+describe('people and regulars', () => {
+  const person = (name: string, contactId: string | null = null) => ({ name, contactId });
+
+  it('offers who you split with most, once each, whoever paid', () => {
+    const { people } = usualExpenses([
+      past('Dinner', 1, { participants: [person('Dev'), person('Asha')] }),
+      past('Lunch', 1, { paidBy: person('asha ', 'c1') }),
+      past('Tea', 1),
+    ]);
+    expect(people).toEqual([person('Asha', 'c1'), person('Dev')]);
+  });
+
+  it('offers what is paid again and again, at its usual or else its latest price', () => {
+    const { regulars } = usualExpenses([
+      past('Uber', 24_000), past('Metro', 6_000), past('Gym', 1), past('Metro', 4_000),
+      past('Uber', 18_000), past('Metro', 4_000), past(null, 5), past(null, 5),
+      past('Cafe', 9, { paidBy: person('Dev') }), past('Cafe', 9),
+    ]);
+    expect(regulars).toEqual([
+      { name: 'Metro', amountMinor: 4_000 },
+      { name: 'Uber', amountMinor: 24_000 },
+    ]);
+  });
+});
+
 describe('suggestPayees', () => {
   const { payees } = usualExpenses([past('Uber', 1), past('Uber', 2), past('Blue Tokai', 1), past('Ubuntu cafe', 1)]);
 
