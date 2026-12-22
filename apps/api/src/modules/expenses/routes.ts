@@ -270,6 +270,10 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
                 categoryId: objectIdSchema,
                 /** The user may correct what we read before accepting it. */
                 amountMinor: z.number().int().positive().optional(),
+                /** What left the account, when only `amountMinor` of it was the user's own. */
+                billAmountMinor: z.number().int().positive().nullish(),
+                /** Money put aside rather than spent. */
+                isSaving: z.boolean().optional(),
                 merchant: z.string().max(120).nullish(),
                 occurredAt: z.coerce.date().optional(),
               }),
@@ -292,6 +296,13 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
         throw AppError.badRequest(`No draft at index ${missing.draftIndex}`);
       }
 
+      const overShare = req.body.confirmations.some(
+        (c) =>
+          c.billAmountMinor != null &&
+          (c.amountMinor ?? drafts[c.draftIndex]!.amountMinor) > c.billAmountMinor,
+      );
+      if (overShare) throw AppError.badRequest('Your share cannot be more than what was paid');
+
       // Claimed before anything is filed, so a second tap or a retry files nothing twice.
       if (!(await ingestion.claimIngestionForConfirm(req.user.id, req.params.id))) {
         throw AppError.conflict('These have already been added to your expenses.');
@@ -304,6 +315,8 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
         const draft = drafts[c.draftIndex]!;
         return service.createExpense(req.user, {
           amountMinor: c.amountMinor ?? draft.amountMinor,
+          billAmountMinor: c.billAmountMinor ?? null,
+          isSaving: c.isSaving ?? false,
           categoryId: c.categoryId,
           merchant: c.merchant !== undefined ? c.merchant : draft.merchant,
           note: null,

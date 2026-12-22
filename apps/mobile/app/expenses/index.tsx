@@ -89,7 +89,7 @@ function monthTotalQuery(month: MonthKey) {
 
 interface Day {
   localDate: LocalDate;
-  /** What the rows under it add up to, so the header always matches what is shown. */
+  /** What the rows under it add up to, savings aside, so the header matches what is shown. */
   totalMinor: number;
   items: WireExpense[];
 }
@@ -113,7 +113,7 @@ function groupByDay(items: WireExpense[]): Day[] {
   }
   return [...days.entries()].map(([localDate, dayItems]) => ({
     localDate: localDate as LocalDate,
-    totalMinor: dayItems.reduce((sum, e) => sum + e.amountMinor, 0),
+    totalMinor: dayItems.reduce((sum, e) => sum + (e.isSaving ? 0 : e.amountMinor), 0),
     items: dayItems,
   }));
 }
@@ -332,6 +332,11 @@ export default function Expenses() {
                   {budget.text}
                 </Text>
               ) : null}
+              {totals && totals.savedMinor > 0 ? (
+                <Text variant="label" color={t.accent} center>
+                  {`${formatWhole(totals.savedMinor, currency)} saved`}
+                </Text>
+              ) : null}
               {/* The comparison's line is kept while there is none, so the calendar does
                   not move when it arrives. Kept at the bottom: above the budget it was a
                   blank row between the total and the line about it. */}
@@ -402,7 +407,7 @@ export default function Expenses() {
                           {dayLabel(day.localDate)}
                         </Text>
                         <Text variant="label" color={t.textMuted}>
-                          {formatAmount(day.totalMinor, currency)}
+                          {day.totalMinor > 0 ? formatAmount(day.totalMinor, currency) : ''}
                         </Text>
                       </View>
 

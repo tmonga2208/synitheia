@@ -2,6 +2,8 @@
 export interface WireExpenseTotals {
   totalMinor: number;
   count: number;
+  /** Put aside rather than spent; not part of the total. */
+  savedMinor: number;
   byCategory: Record<string, number>;
   largestMinor: number | null;
   owedMinor: number;

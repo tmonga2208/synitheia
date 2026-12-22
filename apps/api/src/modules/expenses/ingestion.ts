@@ -8,6 +8,7 @@ import {
   type DraftTransaction,
   type IngestionChannel,
   type Minor,
+  paidInFullMinor,
 } from '@synitheia/shared';
 import { AppError } from '../../core/errors.js';
 import { ExpenseIngestionModel, ExpenseModel } from '../../db/models.js';
@@ -153,6 +154,9 @@ function normalizeCategory(suggested: string | null): string | null {
  * records. Matched on same amount within a 24h window — tight enough to avoid false
  * positives on genuine repeat purchases at the same shop, loose enough to catch the
  * statement's settlement date differing from the payment date.
+ *
+ * An expense cut down to the user's own share is matched on what left the account, because
+ * that is the figure a statement carries.
  */
 async function markDuplicates(
   userId: string,
@@ -164,23 +168,27 @@ async function markDuplicates(
   const timestamps = dated.map((d) => d.occurredAt!.getTime());
   const windowMs = 24 * 60 * 60 * 1000;
 
+  const amounts = dated.map((d) => d.amountMinor);
   const candidates = await ExpenseModel.find(
     {
       userId: new Types.ObjectId(userId),
-      amountMinor: { $in: dated.map((d) => d.amountMinor) },
+      $or: [
+        { amountMinor: { $in: amounts } },
+        { paidBy: null, billAmountMinor: { $in: amounts } },
+      ],
       occurredAt: {
         $gte: new Date(Math.min(...timestamps) - windowMs),
         $lte: new Date(Math.max(...timestamps) + windowMs),
       },
     },
-    { amountMinor: 1, occurredAt: 1 },
+    { amountMinor: 1, billAmountMinor: 1, paidBy: 1, occurredAt: 1 },
   ).lean();
 
   return drafts.map((draft) => {
     if (!draft.occurredAt) return draft;
     const hit = candidates.find(
       (c) =>
-        c.amountMinor === draft.amountMinor &&
+        (c.amountMinor === draft.amountMinor || paidInFullMinor(c) === draft.amountMinor) &&
         Math.abs(c.occurredAt.getTime() - draft.occurredAt!.getTime()) <= windowMs,
     );
     return hit

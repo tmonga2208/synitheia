@@ -4,7 +4,6 @@ import {
   netMinor,
   owedMinor,
   startOfLocalMonth,
-  sumMoney,
   toLocalDate,
   type ClientId,
   type CreateExpenseInput,
@@ -112,6 +111,7 @@ export async function createExpense(
       shareMinor: p.shareMinor,
       settledAt: p.settledAt ?? null,
     })),
+    isSaving: input.isSaving ?? false,
   })).catch(rethrowTakenId);
 
   // Invalidate before the event emit, not after: emit is a second write that can
@@ -134,10 +134,37 @@ export async function createExpense(
       categoryColor: category.color,
       merchant: expense.merchant ?? null,
       note: expense.note ?? null,
+      isSaving: expense.isSaving === true,
     },
   });
 
   return expense;
+}
+
+/**
+ * A new amount, a new full payment, or both, checked against each other as they will be
+ * stored: a change that names only one of them must still agree with the other.
+ */
+function applyAmounts(expense: ExpenseHydrated, input: UpdateExpenseInput): void {
+  if (input.billAmountMinor !== undefined) {
+    if (expense.paidBy || expense.participants.length > 0) {
+      throw AppError.badRequest('This expense is split with people, so it stays as it was split');
+    }
+    const amount = input.amountMinor ?? expense.amountMinor;
+    if (input.billAmountMinor !== null && amount > input.billAmountMinor) {
+      throw AppError.badRequest('Your share cannot be more than what was paid');
+    }
+    expense.billAmountMinor = input.billAmountMinor;
+  }
+
+  if (input.amountMinor !== undefined) {
+    expense.amountMinor = input.amountMinor;
+    // An app from before shares sends the amount alone. Raised past what was paid, there is
+    // no longer a share to speak of, and the old full payment would be a wrong one.
+    if (!expense.paidBy && expense.billAmountMinor != null && input.amountMinor > expense.billAmountMinor) {
+      expense.billAmountMinor = null;
+    }
+  }
 }
 
 export async function updateExpense(
@@ -161,7 +188,8 @@ export async function updateExpense(
     expense.categoryColor = category.color;
   }
 
-  if (input.amountMinor !== undefined) expense.amountMinor = input.amountMinor;
+  applyAmounts(expense, input);
+  if (input.isSaving !== undefined) expense.isSaving = input.isSaving;
   if (input.merchant !== undefined) expense.merchant = input.merchant ?? null;
   if (input.note !== undefined) expense.note = input.note ?? null;
 
@@ -199,6 +227,7 @@ export async function updateExpense(
       categoryColor: expense.categoryColor,
       merchant: expense.merchant ?? null,
       note: expense.note ?? null,
+      isSaving: expense.isSaving === true,
     },
   });
 
@@ -336,7 +365,10 @@ async function pageThrough(
 export interface ExpenseTotals {
   /** NET — what it actually cost, after money that has genuinely come back. */
   totalMinor: Minor;
+  /** Every payment in the range, savings included: what the list will show. */
   count: number;
+  /** Put aside rather than spent. Never part of `totalMinor` or anything below. */
+  savedMinor: Minor;
   byCategory: Record<string, number>;
   largestMinor: Minor | null;
   /** Still owed to you. Reported, never subtracted. */
@@ -374,12 +406,14 @@ export async function totalsFor(
       userId: new Types.ObjectId(user.id),
       localDate: { $gte: from, $lte: to },
     },
-    { amountMinor: 1, categoryName: 1, participants: 1, localDate: 1, merchant: 1 },
+    { amountMinor: 1, categoryName: 1, participants: 1, localDate: 1, merchant: 1, isSaving: 1 },
   ).lean();
 
   const byCategory: Record<string, number> = {};
   const byDay: Record<string, number> = {};
   const payees = new Map<string, TopPayee>();
+  let total = 0;
+  let saved = 0;
   let largest = 0;
   let owed = 0;
 
@@ -397,7 +431,14 @@ export async function totalsFor(
       amountMinor: e.amountMinor,
       participants: participantsOf(e),
     });
+    owed += owedMinor(participantsOf(e));
 
+    if (e.isSaving) {
+      saved += net;
+      continue;
+    }
+
+    total += net;
     byCategory[e.categoryName] = (byCategory[e.categoryName] ?? 0) + net;
     byDay[e.localDate] = (byDay[e.localDate] ?? 0) + net;
 
@@ -408,18 +449,14 @@ export async function totalsFor(
     payees.set(name, payee);
 
     if (net > largest) largest = net;
-    owed += owedMinor(participantsOf(e));
   }
 
-  const nets = expenses.map(
-    (e) => netMinor({ amountMinor: e.amountMinor, participants: participantsOf(e) }) as Minor,
-  );
-
   return {
-    totalMinor: sumMoney(nets),
+    totalMinor: total as Minor,
     count: expenses.length,
+    savedMinor: saved as Minor,
     byCategory,
-    largestMinor: expenses.length > 0 ? (largest as Minor) : null,
+    largestMinor: largest > 0 ? (largest as Minor) : null,
     owedMinor: owed as Minor,
     byDay,
     topPayees: [...payees.values()].sort((a, b) => b.totalMinor - a.totalMinor).slice(0, TOP_PAYEES),

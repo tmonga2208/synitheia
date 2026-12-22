@@ -100,6 +100,39 @@ describe('POST /expenses/ingestions/:id/confirm', () => {
     expect(await ExpenseModel.countDocuments({ userId })).toBe(3);
   });
 
+  it('files your own share of a payment, and money saved, as they were reviewed', async () => {
+    const { app, userId, categoryId, ingestionId } = await setup([4_200_000, 2_000_000]);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/expenses/ingestions/${ingestionId}/confirm`,
+      payload: {
+        confirmations: [
+          { draftIndex: 0, categoryId, amountMinor: 1_050_000, billAmountMinor: 4_200_000 },
+          { draftIndex: 1, categoryId, isSaving: true },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    const [rent, saved] = await ExpenseModel.find({ userId }).sort({ amountMinor: 1 }).lean();
+    expect(rent).toMatchObject({ amountMinor: 1_050_000, billAmountMinor: 4_200_000, isSaving: false });
+    expect(saved).toMatchObject({ amountMinor: 2_000_000, billAmountMinor: null, isSaving: true });
+  });
+
+  it('files nothing when a share is more than what was paid', async () => {
+    const { app, userId, categoryId, ingestionId } = await setup([100]);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/expenses/ingestions/${ingestionId}/confirm`,
+      payload: { confirmations: [{ draftIndex: 0, categoryId, amountMinor: 200, billAmountMinor: 100 }] },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(await ExpenseModel.countDocuments({ userId })).toBe(0);
+  });
+
   it('files an import once, even when it is confirmed twice at the same time', async () => {
     const { app, userId, categoryId, ingestionId } = await setup([100, 200]);
     const confirm = () =>

@@ -13,7 +13,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react-native';
-import { asMinor, formatMoney, netMinor, owedMinor, type Participant } from '@synitheia/shared';
+import { asMinor, formatMoney, netMinor, paidInFullMinor, owedMinor, type Participant } from '@synitheia/shared';
 import {
   Card,
   Chip,
@@ -53,6 +53,7 @@ interface WireExpenseDetail {
   paidBy: { name: string; contactId: string | null } | null;
   billAmountMinor: number | null;
   participants: Participant[];
+  isSaving?: boolean;
 }
 
 interface DetailResponse {
@@ -232,6 +233,7 @@ export default function ExpenseDetail() {
   const e = data.expense;
   const provenance = SOURCE_LABEL[e.source] ?? SOURCE_LABEL.manual!;
   const owed = owedMinor(e.participants);
+  const paidInFull = paidInFullMinor(e);
   const net = netMinor({ amountMinor: e.amountMinor, participants: e.participants });
 
   return (
@@ -258,11 +260,16 @@ export default function ExpenseDetail() {
           accessibilityHint="Opens the editor"
         >
           <Text variant="overline" color={e.categoryColor} style={{ marginTop: spacing.base }}>
-            {e.categoryName}
+            {e.isSaving ? `Savings · ${e.categoryName}` : e.categoryName}
           </Text>
           <Text variant="display" style={styles.amount}>
             {formatMoney(asMinor(e.amountMinor), e.currency)}
           </Text>
+          {paidInFull !== null ? (
+            <Text variant="body" color={t.textMuted}>
+              Your share of {formatMoney(asMinor(paidInFull), e.currency)} paid
+            </Text>
+          ) : null}
 
           <Text variant="heading">{e.merchant ?? e.categoryName}</Text>
         </Touchable>

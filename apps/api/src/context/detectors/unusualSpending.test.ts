@@ -44,6 +44,16 @@ describe('unusual spending', () => {
     expect(d!.evidence.map((e) => e.label).join(' ')).not.toMatch(/\.\d/);
   });
 
+  it('says nothing about money put aside, however large', () => {
+    const saved = spend(5_000_000);
+    (saved.metadata as { isSaving?: boolean }).isSaving = true;
+    const ctx = baseCtx({
+      events: [saved],
+      history: SUNDAYS.slice(0, 3).map((d) => spend(40_000, d)),
+    });
+    expect(detectUnusualSpending(ctx)).toEqual([]);
+  });
+
   it('needs three prior same-weekdays before it says anything', () => {
     const ctx = baseCtx({
       events: [spend(90_000)],

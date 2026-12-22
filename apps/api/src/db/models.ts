@@ -344,6 +344,9 @@ const expenseSchema = new Schema(
       ],
       default: [],
     },
+
+    /** Money put aside, not spent: listed, but left out of every spending total. */
+    isSaving: { type: Boolean, default: false },
   },
   opts,
 );

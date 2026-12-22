@@ -21,7 +21,7 @@ import {
   FileText,
   Lock,
 } from 'lucide-react-native';
-import { currencyMeta, formatMoney, parseMoneyInput, ZERO } from '@synitheia/shared';
+import { asMinor, currencyMeta, formatMoney, parseMoneyInput, ZERO } from '@synitheia/shared';
 import {
   Button,
   Card,
@@ -39,6 +39,8 @@ import {
   resplit,
   type SplitState,
 } from '../../src/components/SplitWith.js';
+import { CountAs } from '../../src/expenses/CountAs.js';
+import { readShare } from '../../src/expenses/myShare.js';
 import { ApiError, api } from '../../src/api/client.js';
 import { errorLine } from '../../src/api/errorCopy.js';
 import type {
@@ -102,7 +104,11 @@ function toAmountInput(amountMinor: number, currency: string): string {
 /** What the user is proposing to keep from a parsed draft, before anything is written. */
 interface DraftEdit {
   include: boolean;
+  /** What left the account. */
   amount: string;
+  /** How much of it was the user's; blank when all of it was. */
+  share: string;
+  isSaving: boolean;
   merchant: string;
   categoryId: string | null;
 }
@@ -120,6 +126,8 @@ function initialEdit(draft: WireDraft, categories: WireCategory[]): DraftEdit {
     // have to notice one and opt out.
     include: draft.duplicateOfExpenseId === null,
     amount: toAmountInput(draft.amountMinor, draft.currency),
+    share: '',
+    isSaving: false,
     merchant: draft.merchant ?? '',
     categoryId: category?._id ?? null,
   };
@@ -137,6 +145,7 @@ export default function NewExpense() {
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [split, setSplit] = useState<SplitState>({ people: [], payer: null });
   const [newCategory, setNewCategory] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +259,7 @@ export default function NewExpense() {
         amountMinor: resolved.amountMinor,
         billAmountMinor: resolved.billAmountMinor,
         paidBy: split.payer,
+        isSaving,
         categoryId,
         merchant: merchant.trim() === '' ? null : merchant.trim(),
         note: note.trim() === '' ? null : note.trim(),
@@ -394,16 +404,18 @@ export default function NewExpense() {
         .filter(({ edit }) => edit.include && edit.categoryId !== null)
         .map(({ edit, draftIndex }) => {
           const draft = ingestion.drafts[draftIndex];
-          const parsed = parseMoneyInput(edit.amount, draft?.currency ?? currency);
+          const read = readShare(edit.amount, edit.share, draft?.currency ?? currency);
 
-          if (parsed === null || parsed <= 0) {
+          if (!read.ok) {
             throw new Error('One of these amounts does not look right. Please check it.');
           }
 
           return {
             draftIndex,
             categoryId: edit.categoryId,
-            amountMinor: parsed,
+            amountMinor: read.amountMinor,
+            billAmountMinor: read.billAmountMinor,
+            isSaving: edit.isSaving,
             merchant: edit.merchant.trim() === '' ? null : edit.merchant.trim(),
             ...(draft?.occurredAt ? { occurredAt: draft.occurredAt } : {}),
           };
@@ -745,6 +757,8 @@ export default function NewExpense() {
                   maxLength={500}
                 />
 
+                <CountAs isSaving={isSaving} onChange={setIsSaving} />
+
                 <SplitWith
                   billMinor={billMinor}
                   currency={currency}
@@ -855,6 +869,7 @@ function DraftCard({
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const duplicate = draft.duplicateOfExpenseId !== null;
+  const read = readShare(edit.amount, edit.share, draft.currency);
 
   return (
     <Card style={[styles.draft, edit.include ? styles.draftIncluded : null]}>
@@ -862,7 +877,7 @@ function DraftCard({
         <Text variant="cardTitle">
           {formatMoney(
             // The draft's own currency, not the user's — a statement can be in another one.
-            parseMoneyInput(edit.amount, draft.currency) ?? ZERO,
+            read.ok ? asMinor(read.amountMinor) : ZERO,
             draft.currency,
           )}
         </Text>
@@ -894,22 +909,39 @@ function DraftCard({
         </Text>
       ) : null}
 
-      <Input
-        label="Amount"
-        value={edit.amount}
-        onChangeText={(value) => onChange({ amount: value })}
-        keyboardType="decimal-pad"
-        leading={
-          <Text variant="bodyMedium" color={t.textFaint}>
-            {currencyMeta(draft.currency).symbol}
-          </Text>
-        }
-        error={
-          parseMoneyInput(edit.amount, draft.currency) === null
-            ? 'That does not look like an amount'
-            : null
-        }
-      />
+      <View style={styles.amounts}>
+        <View style={styles.flex}>
+          <Input
+            label="Paid"
+            value={edit.amount}
+            onChangeText={(value) => onChange({ amount: value })}
+            keyboardType="decimal-pad"
+            leading={
+              <Text variant="bodyMedium" color={t.textFaint}>
+                {currencyMeta(draft.currency).symbol}
+              </Text>
+            }
+            error={!read.ok && read.field === 'paid' ? read.error : null}
+          />
+        </View>
+        <View style={styles.flex}>
+          <Input
+            label="My share"
+            value={edit.share}
+            onChangeText={(value) => onChange({ share: value })}
+            placeholder="All of it"
+            keyboardType="decimal-pad"
+            leading={
+              <Text variant="bodyMedium" color={t.textFaint}>
+                {currencyMeta(draft.currency).symbol}
+              </Text>
+            }
+            error={!read.ok && read.field === 'share' ? read.error : null}
+          />
+        </View>
+      </View>
+
+      <CountAs isSaving={edit.isSaving} onChange={(isSaving) => onChange({ isSaving })} />
 
       <Input
         label="Merchant"
@@ -1094,6 +1126,7 @@ const makeStyles = (t: Theme) =>
       opacity: 0.6,
     },
     draftIncluded: { opacity: 1 },
+    amounts: { flexDirection: 'row', gap: spacing.md },
     draftHeader: {
       flexDirection: 'row',
       alignItems: 'center',

@@ -52,6 +52,8 @@ export const eventMetadataSchema = z.discriminatedUnion('type', [
     categoryColor: z.string(),
     merchant: z.string().nullable(),
     note: z.string().nullable(),
+    /** Money saved, not spent. Absent on events from before savings existed. */
+    isSaving: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('expense.detected'),

@@ -103,7 +103,7 @@ describe('calendarCells', () => {
 
 describe('normalizeTotals', () => {
   it('fills what an API from before calendars does not send', () => {
-    expect(normalizeTotals({ totalMinor: 5, count: 1 })).toMatchObject({ totalMinor: 5, count: 1, byDay: {}, topPayees: [] });
+    expect(normalizeTotals({ totalMinor: 5, count: 1 })).toMatchObject({ totalMinor: 5, count: 1, savedMinor: 0, byDay: {}, topPayees: [] });
     expect(normalizeTotals(undefined)).toMatchObject({ totalMinor: 0, count: 0, byDay: {}, topPayees: [] });
   });
 });

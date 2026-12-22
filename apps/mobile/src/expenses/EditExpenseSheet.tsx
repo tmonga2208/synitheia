@@ -11,6 +11,7 @@ import { SheetSurface } from '../components/SheetSurface.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import type { Theme } from '../theme/theme.js';
+import { CountAs } from './CountAs.js';
 import { amountLocked, changesFrom, formFor, type EditableExpense } from './expenseEdit.js';
 
 /** The same list New expense reads, so both share one copy of it. */
@@ -26,7 +27,8 @@ interface EditExpenseSheetProps {
 }
 
 /**
- * Change an expense's amount, category, payee or note.
+ * Change an expense's amount, your share of it, whether it was spent or saved, its
+ * category, payee or note.
  *
  * The date is not here: it is edited in place on the expense itself, where it already was.
  * The fields open on the expense as it is, and only what changes is sent.
@@ -81,7 +83,7 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
     },
   });
 
-  const set = (field: keyof typeof form) => (value: string) =>
+  const set = (field: Exclude<keyof typeof form, 'isSaving'>) => (value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
 
   return (
@@ -122,19 +124,43 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
               </Text>
             </View>
           ) : (
-            <Input
-              label="Amount"
-              value={form.amount}
-              onChangeText={set('amount')}
-              keyboardType="decimal-pad"
-              leading={
-                <Text variant="bodyMedium" color={t.textFaint}>
-                  {currencyMeta(expense.currency).symbol}
-                </Text>
-              }
-              error={result.ok ? null : result.error}
-            />
+            <View style={styles.amounts}>
+              <View style={styles.amountField}>
+                <Input
+                  label="Paid"
+                  value={form.amount}
+                  onChangeText={set('amount')}
+                  keyboardType="decimal-pad"
+                  leading={
+                    <Text variant="bodyMedium" color={t.textFaint}>
+                      {currencyMeta(expense.currency).symbol}
+                    </Text>
+                  }
+                  error={!result.ok && result.field === 'paid' ? result.error : null}
+                />
+              </View>
+              <View style={styles.amountField}>
+                <Input
+                  label="My share"
+                  value={form.share}
+                  onChangeText={set('share')}
+                  placeholder="All of it"
+                  keyboardType="decimal-pad"
+                  leading={
+                    <Text variant="bodyMedium" color={t.textFaint}>
+                      {currencyMeta(expense.currency).symbol}
+                    </Text>
+                  }
+                  error={!result.ok && result.field === 'share' ? result.error : null}
+                />
+              </View>
+            </View>
           )}
+
+          <CountAs
+            isSaving={form.isSaving}
+            onChange={(isSaving) => setForm((current) => ({ ...current, isSaving }))}
+          />
 
           <View style={styles.categories}>
             <Text variant="label" color={t.textMuted}>
@@ -239,6 +265,8 @@ const makeStyles = (t: Theme) =>
     title: { marginTop: spacing.lg, marginBottom: spacing.base },
     fields: { flexGrow: 0, flexShrink: 1 },
     fieldsContent: { gap: spacing.base, paddingBottom: spacing.sm },
+    amounts: { flexDirection: 'row', gap: spacing.md },
+    amountField: { flex: 1 },
     lockedAmount: { gap: spacing.xs },
     categories: { gap: spacing.sm },
     pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },

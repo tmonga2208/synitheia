@@ -27,6 +27,8 @@ export const detectUnusualSpending: Detector = (ctx) => {
   // rate. It is left out of both today and the baseline.
   const isHomeExpense = (e: EventLean): boolean =>
     e.type === 'expense.created' &&
+    // Money saved is not spending, however large the transfer.
+    (e.metadata as { isSaving?: boolean }).isSaving !== true &&
     (e.metadata as { currency?: string }).currency === currency;
   const amountOf = (e: EventLean): number =>
     (e.metadata as { amountMinor?: number }).amountMinor ?? 0;
