@@ -146,7 +146,10 @@ export function nextDueAfter(
   // Yearly and quarterly bills are pinned to a month; monthly ones recur every month.
   const startMonth = anchorMonth ?? ms;
 
-  let [y, m] = cycle === 'monthly' ? [ys, ms] : [ys, startMonth];
+  // A pinned bill is counted from its month the year before, so that every month it falls in
+  // is on the way. Counted from this year's, a quarterly bill pinned to December skipped
+  // March, June and September.
+  let [y, m] = cycle === 'monthly' ? [ys, ms] : [ys - 1, startMonth];
 
   for (let i = 0; i < 64; i++) {
     const candidate = dueDateIn(y, m, anchorDay);

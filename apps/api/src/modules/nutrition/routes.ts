@@ -27,6 +27,7 @@ import {
   emitFoodLogged,
   readDaily,
   rebuildDaily,
+  usualMealsFor,
   type FoodEntryWithId,
 } from './service.js';
 
@@ -67,6 +68,11 @@ export async function registerNutritionRoutes(app: FastifyInstance): Promise<voi
       return { items, daily };
     },
   );
+
+  /** What the user eats again and again, for adding in one tap. */
+  api.get('/food/usual', { onRequest: [app.requireAuth] }, async (req) => ({
+    items: await usualMealsFor(req.user),
+  }));
 
   api.patch(
     '/food/:id',

@@ -107,8 +107,8 @@ function majority<T>(values: readonly T[]): T | null {
 }
 
 /** Most used first; a tie goes to the one used last, which is seen first here. */
-function byUse(ids: readonly string[]): string[] {
-  const counts = new Map<string, number>();
+export function byUse<T extends string>(ids: readonly T[]): T[] {
+  const counts = new Map<T, number>();
   for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }

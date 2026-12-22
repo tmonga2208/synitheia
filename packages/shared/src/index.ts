@@ -14,6 +14,7 @@ export * from './domain/location.js';
 export * from './domain/habit.js';
 export * from './domain/streak.js';
 export * from './domain/nutrition.js';
+export * from './domain/usual-meals.js';
 export * from './domain/water.js';
 export * from './domain/reminder.js';
 export * from './domain/inference.js';

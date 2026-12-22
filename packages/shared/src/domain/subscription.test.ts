@@ -128,6 +128,18 @@ describe('nextDueAfter — yearly and quarterly', () => {
     expect(nextDueAfter(d('2026-01-20'), 'quarterly', 10, 1)).toBe('2026-04-10');
     expect(nextDueAfter(d('2026-04-20'), 'quarterly', 10, 1)).toBe('2026-07-10');
   });
+
+  // Counted from December it also falls in March, June and September. Starting the count
+  // at December of the same year skipped all three.
+  it('keeps a quarterly bill quarterly whichever month it is counted from', () => {
+    let date = d('2026-12-05');
+    const seen: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      date = nextDueAfter(date, 'quarterly', 5, 12);
+      seen.push(date);
+    }
+    expect(seen).toEqual(['2027-03-05', '2027-06-05', '2027-09-05', '2027-12-05']);
+  });
 });
 
 describe('monthlyEquivalent', () => {
