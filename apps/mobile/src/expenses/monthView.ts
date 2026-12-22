@@ -19,6 +19,7 @@ export function normalizeTotals(raw: Partial<WireExpenseTotals> | undefined): Wi
   return {
     totalMinor: raw?.totalMinor ?? 0,
     count: raw?.count ?? 0,
+    savedMinor: raw?.savedMinor ?? 0,
     byCategory: raw?.byCategory ?? {},
     largestMinor: raw?.largestMinor ?? null,
     owedMinor: raw?.owedMinor ?? 0,

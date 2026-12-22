@@ -95,4 +95,23 @@ describe('totalsFor', () => {
     expect(totals.byDay).toEqual({ '2026-09-12': 25000 });
     expect(totals.topPayees[0]).toMatchObject({ name: 'Dinner', totalMinor: 25000 });
   });
+
+  it('leaves money saved out of spending, and says how much was saved', async () => {
+    const { user, food, other } = await setup();
+    await createExpense(user, { amountMinor: 2000000, categoryId: other, merchant: 'Mum', isSaving: true, occurredAt: on(5) });
+    await createExpense(user, { amountMinor: 60700, categoryId: food, merchant: 'Zepto', occurredAt: on(5) });
+
+    const totals = await totalsFor(user, ...SEPTEMBER);
+
+    expect(totals).toMatchObject({
+      totalMinor: 60700,
+      savedMinor: 2000000,
+      largestMinor: 60700,
+      byDay: { '2026-09-05': 60700 },
+      byCategory: { Food: 60700 },
+      // Still two rows in the list, which is what "load more" counts against.
+      count: 2,
+    });
+    expect(totals.topPayees.map((p) => p.name)).toEqual(['Zepto']);
+  });
 });

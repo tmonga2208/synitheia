@@ -15,6 +15,8 @@ describe('formFor', () => {
   it('opens on the expense as it is, amount written the way the app writes money', () => {
     expect(formFor(coffee)).toEqual({
       amount: '312',
+      share: '',
+      isSaving: false,
       categoryId: 'food',
       merchant: 'Third Wave Coffee',
       note: '',
@@ -52,12 +54,52 @@ describe('changesFrom', () => {
   it('refuses an amount that is not one, or is not above zero', () => {
     expect(changesFrom(coffee, { ...formFor(coffee), amount: 'abc' })).toEqual({
       ok: false,
+      field: 'paid',
       error: 'That does not look like an amount',
     });
     expect(changesFrom(coffee, { ...formFor(coffee), amount: '0' })).toEqual({
       ok: false,
+      field: 'paid',
       error: 'Enter more than zero',
     });
+  });
+
+  const rent: EditableExpense = { ...coffee, amountMinor: 4_200_000 };
+
+  it('keeps your share and what was paid', () => {
+    expect(changesFrom(rent, { ...formFor(rent), share: '10,500' })).toEqual({
+      ok: true,
+      changes: { amountMinor: 1_050_000, billAmountMinor: 4_200_000 },
+    });
+  });
+
+  it('opens on a share already set, changes it alone, and clears it', () => {
+    const shared = { ...rent, amountMinor: 1_050_000, billAmountMinor: 4_200_000 };
+    const form = formFor(shared);
+    expect(form).toMatchObject({ amount: '42,000', share: '10,500' });
+    expect(changesFrom(shared, form)).toEqual({ ok: true, changes: {} });
+    expect(changesFrom(shared, { ...form, share: '11,000' })).toEqual({
+      ok: true,
+      changes: { amountMinor: 1_100_000 },
+    });
+    expect(changesFrom(shared, { ...form, share: '' })).toEqual({
+      ok: true,
+      changes: { amountMinor: 4_200_000, billAmountMinor: null },
+    });
+  });
+
+  it('refuses a share bigger than what was paid', () => {
+    expect(changesFrom(rent, { ...formFor(rent), share: '43,000' })).toEqual({
+      ok: false,
+      field: 'share',
+      error: 'That is more than was paid',
+    });
+  });
+
+  it('marks money as saved, and back', () => {
+    expect(changesFrom(rent, { ...formFor(rent), isSaving: true })).toEqual({ ok: true, changes: { isSaving: true } });
+    const saved = { ...rent, isSaving: true };
+    expect(changesFrom(saved, { ...formFor(saved), isSaving: false })).toEqual({ ok: true, changes: { isSaving: false } });
   });
 
   it('never sends the amount of a split expense', () => {

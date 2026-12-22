@@ -3,7 +3,7 @@ import {
   completionRate,
   isHabitComplete,
   localWeekdayIndex,
-  netMinor,
+  spendingMinor,
   ZERO_MACROS,
   type ConnectableSource,
   type DayActivityInput,
@@ -49,7 +49,7 @@ export async function buildDailySummary(
       UserPreferenceModel.findOne({ userId: uid }).lean(),
       ExpenseModel.find(
         { userId: uid, localDate },
-        { amountMinor: 1, categoryName: 1, participants: 1 },
+        { amountMinor: 1, categoryName: 1, participants: 1, isSaving: 1 },
       ).lean(),
       HabitLogModel.find({ userId: uid, localDate }).lean(),
       habits.scheduledOn(userId, localDate),
@@ -66,8 +66,10 @@ export async function buildDailySummary(
   // NET, not gross — the same number the expense list and the Today screen show. A
   // ₹1,000 dinner three friends have repaid cost ₹250, and the AI reading this summary
   // must not conclude the user's Friday spending quadrupled.
-  for (const e of expenses) {
-    const net = netMinor({
+  // Money saved is not spending, so it is not in the day's spending at all.
+  const spent = expenses.filter((e) => !e.isSaving);
+  for (const e of spent) {
+    const net = spendingMinor({
       amountMinor: e.amountMinor,
       // Pre-split expenses have no participants key at all — Mongoose does not backfill
       // schema defaults on lean reads, so this is genuinely undefined, not [].
@@ -154,9 +156,9 @@ export async function buildDailySummary(
     localDate,
     expenses: {
       totalMinor: expenseTotal,
-      count: expenses.length,
+      count: spent.length,
       byCategory,
-      largestMinor: expenses.length > 0 ? largest : null,
+      largestMinor: spent.length > 0 ? largest : null,
     },
     habits: {
       scheduled: scheduledHabits.length,

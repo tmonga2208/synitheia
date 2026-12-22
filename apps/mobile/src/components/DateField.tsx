@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Modal, StyleSheet, View } from 'react-native';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react-native';
-import { Button, Text, Touchable } from './primitives.js';
+import { Button, Chip, Text, Touchable } from './primitives.js';
 import { radius, spacing } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import type { Theme } from '../theme/theme.js';
@@ -29,6 +29,8 @@ interface DateFieldProps {
   /** The timezone the date is READ in, so the label matches the day the app files it under. */
   timezone: string;
   disabled?: boolean;
+  /** A small chip reading "Today", for a form where the date is seldom changed. */
+  compact?: boolean;
 }
 
 const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -91,6 +93,7 @@ export function DateField({
   onChange,
   timezone,
   disabled = false,
+  compact = false,
 }: DateFieldProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -157,7 +160,22 @@ export function DateField({
     setOpen(false);
   }
 
-  const field = (
+  const daysAgo = Math.round(
+    (Date.UTC(today.year, today.month, today.day) -
+      Date.UTC(selected.year, selected.month, selected.day)) /
+      86_400_000,
+  );
+
+  const field = compact ? (
+    <Chip
+      style={{ paddingHorizontal: spacing.md }}
+      label={daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : formatted.replace(/, \d{4}$/, '')}
+      selected={daysAgo !== 0}
+      disabled={disabled}
+      onPress={openPicker}
+      accessibilityLabel={`${label}: ${formatted}. Tap to change.`}
+    />
+  ) : (
     <Touchable
       onPress={openPicker}
       disabled={disabled}

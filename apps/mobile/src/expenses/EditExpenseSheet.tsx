@@ -8,13 +8,13 @@ import { errorLine } from '../api/errorCopy.js';
 import type { ListResponse, WireCategory } from '../api/types.js';
 import { Button, Chip, Input, Text, Touchable } from '../components/primitives.js';
 import { SheetSurface } from '../components/SheetSurface.js';
-import { radius, spacing } from '../theme/theme.js';
+import { radius, spacing, type as typeScale } from '../theme/theme.js';
 import { useTheme, useThemedStyles } from '../theme/ThemeProvider.js';
 import type { Theme } from '../theme/theme.js';
+import { CATEGORIES_KEY, CategoryPicker } from './CategoryPicker.js';
+import { SAVINGS_NOTE } from './CountAs.js';
 import { amountLocked, changesFrom, formFor, type EditableExpense } from './expenseEdit.js';
-
-/** The same list New expense reads, so both share one copy of it. */
-const CATEGORIES_KEY = ['expense-categories'] as const;
+import { usualQuery } from './usual.js';
 
 interface EditExpenseSheetProps {
   visible: boolean;
@@ -26,7 +26,8 @@ interface EditExpenseSheetProps {
 }
 
 /**
- * Change an expense's amount, category, payee or note.
+ * Change an expense's amount, your share of it, whether it was spent or saved, its
+ * category, payee or note.
  *
  * The date is not here: it is edited in place on the expense itself, where it already was.
  * The fields open on the expense as it is, and only what changes is sent.
@@ -55,7 +56,9 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
   const insets = useSafeAreaInsets();
 
   const [form, setForm] = useState(() => formFor(expense));
-  const [showOwn, setShowOwn] = useState(false);
+  // Open from the start when there is something in them.
+  const [noteOpen, setNoteOpen] = useState(form.note !== '');
+  const [shareOpen, setShareOpen] = useState(form.share !== '');
   const locked = amountLocked(expense);
   const result = changesFrom(expense, form);
   const changed = result.ok && Object.keys(result.changes).length > 0;
@@ -65,8 +68,7 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
     queryFn: () => api.get<ListResponse<WireCategory>>('/expense-categories'),
   });
   const items = useMemo(() => categories.data?.items ?? [], [categories.data]);
-  const system = items.filter((c) => c.isSystem);
-  const own = items.filter((c) => !c.isSystem);
+  const usual = useQuery(usualQuery).data;
 
   const save = useMutation({
     // Shown in the sheet: it is a Modal, which sits above the toast layer on iOS.
@@ -81,7 +83,7 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
     },
   });
 
-  const set = (field: keyof typeof form) => (value: string) =>
+  const set = (field: Exclude<keyof typeof form, 'isSaving'>) => (value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
 
   return (
@@ -122,77 +124,106 @@ function EditBody({ id, expense, onClose, onSaved }: Omit<EditExpenseSheetProps,
               </Text>
             </View>
           ) : (
-            <Input
-              label="Amount"
-              value={form.amount}
-              onChangeText={set('amount')}
-              keyboardType="decimal-pad"
-              leading={
-                <Text variant="bodyMedium" color={t.textFaint}>
-                  {currencyMeta(expense.currency).symbol}
-                </Text>
-              }
-              error={result.ok ? null : result.error}
-            />
-          )}
-
-          <View style={styles.categories}>
-            <Text variant="label" color={t.textMuted}>
-              Category
-            </Text>
-            <View style={styles.pills}>
-              {system.map((category) => (
-                <Chip
-                  key={category._id}
-                  label={category.name}
-                  accent={category.color}
-                  selected={form.categoryId === category._id}
-                  accessibilityLabel={`Category ${category.name}`}
-                  onPress={() => set('categoryId')(category._id)}
+            <View style={styles.amounts}>
+              <View style={styles.amountField}>
+                <Input
+                  // Named only once there are two amounts to tell apart.
+                  label={shareOpen ? 'Paid' : undefined}
+                  accessibilityLabel="Paid"
+                  value={form.amount}
+                  onChangeText={set('amount')}
+                  keyboardType="decimal-pad"
+                  style={styles.amount}
+                  leading={
+                    <Text variant="heading" color={t.textFaint}>
+                      {currencyMeta(expense.currency).symbol}
+                    </Text>
+                  }
+                  error={!result.ok && result.field === 'paid' ? result.error : null}
                 />
-              ))}
-              {/* Your own categories wait behind one chip, as on New expense, except the
-                  one this expense is in: hiding the current choice would hide the answer. */}
-              {own
-                .filter((category) => showOwn || form.categoryId === category._id)
-                .map((category) => (
-                  <Chip
-                    key={category._id}
-                    label={category.name}
-                    accent={category.color}
-                    selected={form.categoryId === category._id}
-                    accessibilityLabel={`Category ${category.name}`}
-                    onPress={() => set('categoryId')(category._id)}
+              </View>
+              {shareOpen ? (
+                <View style={styles.amountField}>
+                  <Input
+                    label="My share"
+                    value={form.share}
+                    onChangeText={set('share')}
+                    placeholder="All of it"
+                    keyboardType="decimal-pad"
+                    autoFocus={form.share === ''}
+                    style={styles.amount}
+                    leading={
+                      <Text variant="heading" color={t.textFaint}>
+                        {currencyMeta(expense.currency).symbol}
+                      </Text>
+                    }
+                    error={!result.ok && result.field === 'share' ? result.error : null}
                   />
-                ))}
-              {own.length > 0 ? (
-                <Chip
-                  label={showOwn ? 'Fewer' : 'Yours'}
-                  accent={t.textMuted}
-                  accessibilityLabel={showOwn ? 'Hide your own categories' : 'Show your own categories'}
-                  onPress={() => setShowOwn((open) => !open)}
-                />
+                </View>
               ) : null}
             </View>
-          </View>
+          )}
 
           <Input
-            label="Merchant (optional)"
             value={form.merchant}
             onChangeText={set('merchant')}
-            placeholder="Blue Tokai"
+            placeholder="Where, or who to?"
+            accessibilityLabel="Where, or who to? Optional"
             maxLength={120}
             returnKeyType="done"
           />
 
-          <Input
-            label="Note (optional)"
-            value={form.note}
-            onChangeText={set('note')}
-            placeholder="Coffee with Ana"
-            maxLength={500}
-            returnKeyType="done"
+          <CategoryPicker
+            items={items}
+            usualIds={usual?.categoryIds ?? []}
+            value={form.categoryId}
+            onChange={set('categoryId')}
           />
+
+          <View style={styles.details}>
+            {locked ? null : (
+              <Chip
+              style={styles.detail}
+                label="My share"
+                selected={shareOpen}
+                accessibilityLabel="Only part of this was mine"
+                // Closes only while empty, so a tap never throws away what was typed.
+                onPress={() => setShareOpen((open) => form.share !== '' || !open)}
+              />
+            )}
+            <Chip
+              style={styles.detail}
+              label="Note"
+              selected={noteOpen}
+              accessibilityLabel="Add a note"
+              onPress={() => setNoteOpen((open) => form.note !== '' || !open)}
+            />
+            <Chip
+              style={styles.detail}
+              label="Savings"
+              selected={form.isSaving}
+              accessibilityLabel="Count as savings, not spending"
+              onPress={() => setForm((current) => ({ ...current, isSaving: !current.isSaving }))}
+            />
+          </View>
+
+          {form.isSaving ? (
+            <Text variant="caption" color={t.textMuted}>
+              {SAVINGS_NOTE}
+            </Text>
+          ) : null}
+
+          {noteOpen ? (
+            <Input
+              value={form.note}
+              onChangeText={set('note')}
+              placeholder="Coffee with Ana"
+              accessibilityLabel="Note"
+              autoFocus={form.note === ''}
+              maxLength={500}
+              returnKeyType="done"
+            />
+          ) : null}
         </ScrollView>
 
         {save.error ? (
@@ -239,9 +270,19 @@ const makeStyles = (t: Theme) =>
     title: { marginTop: spacing.lg, marginBottom: spacing.base },
     fields: { flexGrow: 0, flexShrink: 1 },
     fieldsContent: { gap: spacing.base, paddingBottom: spacing.sm },
+    amounts: { flexDirection: 'row', gap: spacing.md },
+    amountField: { flex: 1 },
     lockedAmount: { gap: spacing.xs },
-    categories: { gap: spacing.sm },
-    pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
+    detail: { paddingHorizontal: spacing.md },
+    details: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+      paddingTop: spacing.base,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+    },
     error: { marginTop: spacing.sm },
     save: { marginTop: spacing.base },
   });

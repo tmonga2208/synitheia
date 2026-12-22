@@ -114,6 +114,12 @@ export const expenseSchema = z.object({
    */
   participants: z.array(participantSchema).max(30).default([]),
 
+  /**
+   * Money put aside rather than spent: sent to family to keep, or moved to savings. It
+   * stays in the list of payments, and out of every spending total.
+   */
+  isSaving: z.boolean().default(false),
+
   createdAt: isoInstantSchema,
   updatedAt: isoInstantSchema,
 });
@@ -145,6 +151,32 @@ export function netMinor(expense: Pick<Expense, 'amountMinor' | 'participants'>)
   return Math.max(0, expense.amountMinor - settledMinor(expense.participants));
 }
 
+/**
+ * What this expense adds to spending: its net cost, or nothing when it is money saved.
+ *
+ * Every spending total goes through here, so a payment marked as savings leaves the month,
+ * the budget and the insights together.
+ */
+export function spendingMinor(
+  expense: Pick<Expense, 'amountMinor' | 'participants'> & { isSaving?: boolean | null },
+): number {
+  return expense.isSaving ? 0 : netMinor(expense);
+}
+
+/**
+ * What left your account when only part of it was yours, or null when it was all yours.
+ *
+ * You paid ₹42,000 of rent, and the others have already given you their part: `amountMinor`
+ * is your ₹10,500 and the bill is ₹42,000. When someone else paid, the bill never left your
+ * account, so it is not this.
+ */
+export function paidInFullMinor(
+  expense: Pick<Expense, 'amountMinor'> & { paidBy?: unknown; billAmountMinor?: number | null },
+): number | null {
+  if (expense.paidBy || expense.billAmountMinor == null) return null;
+  return expense.billAmountMinor > expense.amountMinor ? expense.billAmountMinor : null;
+}
+
 export const createExpenseSchema = z.object({
   amountMinor: minorAmountSchema.positive(),
   categoryId: objectIdSchema,
@@ -169,6 +201,8 @@ export const createExpenseSchema = z.object({
     )
     .max(30)
     .optional(),
+
+  isSaving: z.boolean().optional(),
 })
   .superRefine((input, ctx) => {
     // Your share cannot exceed the bill. Catching it here beats storing a nonsense row.

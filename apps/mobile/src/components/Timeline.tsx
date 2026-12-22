@@ -70,7 +70,7 @@ function describe(metadata: EventMetadata, numbers: Intl.NumberFormat): Line {
     case 'expense.created':
       return {
         text: metadata.merchant || metadata.categoryName,
-        value: formatMoney(asMinor(metadata.amountMinor), metadata.currency),
+        value: `${formatMoney(asMinor(metadata.amountMinor), metadata.currency)}${metadata.isSaving ? ' saved' : ''}`,
       };
     case 'expense.detected':
       return {
@@ -265,7 +265,8 @@ export function Timeline({ events, timezone }: TimelineProps) {
 
       const meta = event.metadata;
       if (meta.type === 'expense.created' || meta.type === 'expense.detected') {
-        bucket.spentMinor += meta.amountMinor;
+        // Money put aside has its own row, but is not part of what was spent.
+        if (meta.type !== 'expense.created' || !meta.isSaving) bucket.spentMinor += meta.amountMinor;
         bucket.currency = meta.currency;
       } else if (meta.type === 'food.logged') {
         bucket.kcal += meta.calories;

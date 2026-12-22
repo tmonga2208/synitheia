@@ -7,6 +7,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { recallPayment, type UsualExpenses } from '@synitheia/shared';
 import { ExpenseCategoryModel, ExpenseIngestionModel, ExpenseModel, UserModel } from '../../db/models.js';
 import { AppError } from '../../core/errors.js';
 import type * as Env from '../../config/env.js';
@@ -98,6 +99,76 @@ describe('POST /expenses/ingestions/:id/confirm', () => {
       300, 100, 200,
     ]);
     expect(await ExpenseModel.countDocuments({ userId })).toBe(3);
+  });
+
+  it('files your own share of a payment, and money saved, as they were reviewed', async () => {
+    const { app, userId, categoryId, ingestionId } = await setup([4_200_000, 2_000_000]);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/expenses/ingestions/${ingestionId}/confirm`,
+      payload: {
+        confirmations: [
+          { draftIndex: 0, categoryId, amountMinor: 1_050_000, billAmountMinor: 4_200_000 },
+          { draftIndex: 1, categoryId, isSaving: true },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    const [rent, saved] = await ExpenseModel.find({ userId }).sort({ amountMinor: 1 }).lean();
+    expect(rent).toMatchObject({ amountMinor: 1_050_000, billAmountMinor: 4_200_000, isSaving: false });
+    expect(saved).toMatchObject({ amountMinor: 2_000_000, billAmountMinor: null, isSaving: true });
+  });
+
+  it('remembers what was done with an import, under the name on the statement', async () => {
+    const { app, userId, categoryId, ingestionId } = await setup([4_200_000, 2_000_000]);
+    const other = await UserModel.create({
+      email: `${new Types.ObjectId().toString()}@example.com`, name: 'Other', timezone: 'Asia/Kolkata', currency: 'INR',
+    });
+    await ExpenseModel.create({
+      userId: other._id, amountMinor: 100, currency: 'INR', categoryId: new Types.ObjectId(), categoryName: 'Food',
+      categoryColor: '#C08A7D', merchant: 'Not yours', occurredAt: new Date(), timezone: 'Asia/Kolkata', localDate: '2026-10-25',
+    });
+
+    await app.inject({
+      method: 'POST',
+      url: `/expenses/ingestions/${ingestionId}/confirm`,
+      payload: {
+        confirmations: [
+          { draftIndex: 0, categoryId, merchant: 'Rent', amountMinor: 1_050_000, billAmountMinor: 4_200_000 },
+          { draftIndex: 1, categoryId, merchant: 'Mum', isSaving: true },
+        ],
+      },
+    });
+    expect(await ExpenseModel.findOne({ userId, merchant: 'Rent' }).lean()).toMatchObject({
+      importedMerchant: 'Shop 4200000',
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/expenses/usual' });
+    expect(res.statusCode).toBe(200);
+    const { payees, categoryIds } = res.json() as UsualExpenses;
+    expect(categoryIds).toEqual([categoryId]);
+    expect(payees.map((p) => p.name)).not.toContain('Not yours');
+    expect(recallPayment(payees, 'Rent', 4_200_000)).toEqual({
+      name: 'Rent', categoryId, isSaving: false, shareMinor: 1_050_000,
+    });
+    // Both statement names read "shop" once their numbers are dropped; the amount tells them apart.
+    expect(recallPayment(payees, 'Shop 2000000', 2_000_000)).toMatchObject({ name: 'Mum', isSaving: true });
+    expect(recallPayment(payees, 'Shop 4200000', 4_200_000)).toMatchObject({ name: 'Rent', shareMinor: 1_050_000 });
+  });
+
+  it('files nothing when a share is more than what was paid', async () => {
+    const { app, userId, categoryId, ingestionId } = await setup([100]);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/expenses/ingestions/${ingestionId}/confirm`,
+      payload: { confirmations: [{ draftIndex: 0, categoryId, amountMinor: 200, billAmountMinor: 100 }] },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(await ExpenseModel.countDocuments({ userId })).toBe(0);
   });
 
   it('files an import once, even when it is confirmed twice at the same time', async () => {

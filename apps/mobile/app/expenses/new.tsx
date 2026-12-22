@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   ScrollView,
@@ -18,10 +19,20 @@ import {
   AlertTriangle,
   Camera,
   ClipboardPaste,
+  Download,
   FileText,
   Lock,
 } from 'lucide-react-native';
-import { currencyMeta, formatMoney, parseMoneyInput, ZERO } from '@synitheia/shared';
+import {
+  asMinor,
+  currencyMeta,
+  formatMoney,
+  parseMoneyInput,
+  recallPayment,
+  suggestPayees,
+  ZERO,
+  type UsualExpenses,
+} from '@synitheia/shared';
 import {
   Button,
   Card,
@@ -39,6 +50,11 @@ import {
   resplit,
   type SplitState,
 } from '../../src/components/SplitWith.js';
+import { CATEGORIES_KEY, CategoryPicker } from '../../src/expenses/CategoryPicker.js';
+import { CountAs, SAVINGS_NOTE } from '../../src/expenses/CountAs.js';
+import { moneyInputValue } from '../../src/expenses/moneyInput.js';
+import { readShare } from '../../src/expenses/myShare.js';
+import { usualQuery } from '../../src/expenses/usual.js';
 import { ApiError, api } from '../../src/api/client.js';
 import { errorLine } from '../../src/api/errorCopy.js';
 import type {
@@ -59,18 +75,6 @@ import {
 } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../../src/theme/ThemeProvider.js';
 import type { Theme } from '../../src/theme/theme.js';
-
-const CATEGORIES_KEY = ['expense-categories'] as const;
-
-/** Drawn from the habit accent palette so a custom category never looks bolted on. */
-const CUSTOM_COLORS = [
-  '#A98DA9',
-  '#7DA095',
-  '#8A9AA9',
-  '#B0917D',
-  '#7D8FA9',
-  '#B08A8A',
-] as const;
 
 /** React Native's FormData takes a {uri,name,type} descriptor the DOM types have never heard of. */
 interface UploadFile {
@@ -93,24 +97,38 @@ function fileForm(file: UploadFile, password?: string): FormData {
   return form;
 }
 
-/** Minor units → an editable major-unit string. The decimals come from the currency, never a constant. */
-function toAmountInput(amountMinor: number, currency: string): string {
-  const { decimals } = currencyMeta(currency);
-  return (amountMinor / 10 ** decimals).toFixed(decimals);
-}
-
 /** What the user is proposing to keep from a parsed draft, before anything is written. */
 interface DraftEdit {
   include: boolean;
+  /** What left the account. */
   amount: string;
+  /** How much of it was the user's; blank when all of it was. */
+  share: string;
+  isSaving: boolean;
   merchant: string;
   categoryId: string | null;
+  /** A share or savings was filled in from last time, which the card says. */
+  remembered: boolean;
 }
 
-function initialEdit(draft: WireDraft, categories: WireCategory[]): DraftEdit {
+function initialEdit(
+  draft: WireDraft,
+  categories: WireCategory[],
+  usual: UsualExpenses | null,
+  currency: string,
+): DraftEdit {
+  // What the user did with this payment before beats what we would guess from its name.
+  const before = usual
+    ? recallPayment(
+        usual.payees,
+        draft.merchant,
+        draft.currency === currency ? draft.amountMinor : null,
+      )
+    : null;
   const suggested = draft.suggestedCategoryName?.toLowerCase();
 
   const category =
+    categories.find((c) => c._id === before?.categoryId) ??
     categories.find((c) => c.name.toLowerCase() === suggested) ??
     categories.find((c) => c.name === 'Other') ??
     categories[0];
@@ -119,9 +137,12 @@ function initialEdit(draft: WireDraft, categories: WireCategory[]): DraftEdit {
     // A likely duplicate starts unchecked. The user opts INTO a second copy; they never
     // have to notice one and opt out.
     include: draft.duplicateOfExpenseId === null,
-    amount: toAmountInput(draft.amountMinor, draft.currency),
-    merchant: draft.merchant ?? '',
+    amount: moneyInputValue(draft.amountMinor, draft.currency),
+    share: before?.shareMinor != null ? moneyInputValue(before.shareMinor, draft.currency) : '',
+    isSaving: before?.isSaving ?? false,
+    merchant: before?.name ?? draft.merchant ?? '',
     categoryId: category?._id ?? null,
+    remembered: before !== null && (before.shareMinor !== null || before.isSaving),
   };
 }
 
@@ -134,11 +155,15 @@ export default function NewExpense() {
   const queryClient = useQueryClient();
 
   const [amount, setAmount] = useState('');
-  const [categoryId, setCategoryId] = useState<string | null>(null);
   const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
+  const [noteOpen, setNoteOpen] = useState(false);
+  /** What the user chose. Null until they do, and until then what they usually do stands in. */
+  const [pickedCategoryId, setPickedCategoryId] = useState<string | null>(null);
+  const [pickedSaving, setPickedSaving] = useState<boolean | null>(null);
   const [split, setSplit] = useState<SplitState>({ people: [], payer: null });
-  const [newCategory, setNewCategory] = useState<string | null>(null);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   /**
@@ -169,53 +194,7 @@ export default function NewExpense() {
 
   const categoryItems = useMemo(() => categories.data?.items ?? [], [categories.data]);
 
-  /**
-   * The eight defaults stay the eight defaults.
-   *
-   * A user's own categories used to be appended to the same row, so the more you made,
-   * the more the everyday choices got pushed around and the harder Food was to find. They
-   * now live behind "+ New" — which is where you already go when the defaults don't fit.
-   */
-  const systemCategories = useMemo(
-    () => categoryItems.filter((c) => c.isSystem),
-    [categoryItems],
-  );
-  const customCategories = useMemo(
-    () => categoryItems.filter((c) => !c.isSystem),
-    [categoryItems],
-  );
-
-  useEffect(() => {
-    // Default to a system category — never to whichever of the user's own happens to
-    // sort first, which would be an arbitrary choice they never made.
-    if (categoryId === null && systemCategories.length > 0) {
-      setCategoryId(systemCategories[0]?._id ?? null);
-    }
-  }, [systemCategories, categoryId]);
-
-  /**
-   * A new category is a colour too, and picking one for the user beats asking. The
-   * palette is the habit-accent set, so a custom category looks like it belongs.
-   */
-  const createCategory = useMutation({
-    meta: { reportsOwnError: true },
-    mutationFn: () =>
-      api.post<{ category: WireCategory }>('/expense-categories', {
-        name: (newCategory ?? '').trim(),
-        icon: 'circle-dashed',
-        color: CUSTOM_COLORS[categoryItems.length % CUSTOM_COLORS.length]!,
-      }),
-
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
-      setCategoryId(result.category._id); // select it immediately
-      setNewCategory(null);
-    },
-
-    onError: (err: unknown) => {
-      setError(errorLine(err, 'Couldn’t create that category'));
-    },
-  });
+  const usual = useQuery(usualQuery).data ?? null;
 
   function invalidate(): void {
     void queryClient.invalidateQueries({ queryKey: ['expenses'] });
@@ -231,6 +210,18 @@ export default function NewExpense() {
    */
   const billMinor = parseMoneyInput(amount, currency);
   const resolved = resolveExpense(billMinor, split);
+
+  /**
+   * No category is chosen until the user, or what they did last time, chooses one. It used
+   * to start on Bills, the first in the alphabet, and a coffee was filed as a bill by anyone
+   * who did not notice.
+   */
+  const recalled = usual ? recallPayment(usual.payees, merchant, billMinor) : null;
+  const categoryId =
+    pickedCategoryId ?? categoryItems.find((c) => c._id === recalled?.categoryId)?._id ?? null;
+  const isSaving = pickedSaving ?? recalled?.isSaving ?? false;
+  const regulars = usual?.regulars ?? [];
+  const suggestions = usual ? suggestPayees(usual.payees, merchant) : [];
 
   /**
    * Editing the bill after people are on the split must re-derive their shares. Otherwise
@@ -250,6 +241,7 @@ export default function NewExpense() {
         amountMinor: resolved.amountMinor,
         billAmountMinor: resolved.billAmountMinor,
         paidBy: split.payer,
+        isSaving,
         categoryId,
         merchant: merchant.trim() === '' ? null : merchant.trim(),
         note: note.trim() === '' ? null : note.trim(),
@@ -277,17 +269,17 @@ export default function NewExpense() {
    * Suggest → Confirm. An expense tracker that silently invents rows from a screenshot
    * is a tracker nobody can trust the totals of.
    */
-  const receive = useCallback(
-    (result: { ingestion: WireIngestion }) => {
-      setIngestion(result.ingestion);
-      setEdits(result.ingestion.drafts.map((d) => initialEdit(d, categoryItems)));
-      setError(result.ingestion.error);
-      // It opened. Drop the password rather than leave it sitting in memory.
-      setLocked(null);
-      setPassword('');
-    },
-    [categoryItems],
-  );
+  async function receive(result: { ingestion: WireIngestion }): Promise<void> {
+    // Fetched here and not read from the screen, which may not have it yet. Without it the
+    // drafts are simply not filled in.
+    const known = await queryClient.fetchQuery(usualQuery).catch(() => null);
+    setIngestion(result.ingestion);
+    setEdits(result.ingestion.drafts.map((d) => initialEdit(d, categoryItems, known, currency)));
+    setError(result.ingestion.error);
+    // It opened. Drop the password rather than leave it sitting in memory.
+    setLocked(null);
+    setPassword('');
+  }
 
   async function runIngest(load: () => Promise<{ ingestion: WireIngestion } | null>) {
     setError(null);
@@ -295,7 +287,7 @@ export default function NewExpense() {
 
     try {
       const result = await load();
-      if (result) receive(result);
+      if (result) await receive(result);
     } catch (err) {
       setError(`${errorLine(err, 'Couldn’t read that')} You can still add it by hand.`);
     } finally {
@@ -319,7 +311,7 @@ export default function NewExpense() {
     setIngesting(true);
 
     try {
-      receive(
+      await receive(
         await api.upload<{ ingestion: WireIngestion }>(
           '/expenses/ingest/file',
           fileForm(file, secret),
@@ -394,16 +386,18 @@ export default function NewExpense() {
         .filter(({ edit }) => edit.include && edit.categoryId !== null)
         .map(({ edit, draftIndex }) => {
           const draft = ingestion.drafts[draftIndex];
-          const parsed = parseMoneyInput(edit.amount, draft?.currency ?? currency);
+          const read = readShare(edit.amount, edit.share, draft?.currency ?? currency);
 
-          if (parsed === null || parsed <= 0) {
+          if (!read.ok) {
             throw new Error('One of these amounts does not look right. Please check it.');
           }
 
           return {
             draftIndex,
             categoryId: edit.categoryId,
-            amountMinor: parsed,
+            amountMinor: read.amountMinor,
+            billAmountMinor: read.billAmountMinor,
+            isSaving: edit.isSaving,
             merchant: edit.merchant.trim() === '' ? null : edit.merchant.trim(),
             ...(draft?.occurredAt ? { occurredAt: draft.occurredAt } : {}),
           };
@@ -472,6 +466,7 @@ export default function NewExpense() {
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
           {/* Every block below brings its own top margin, so the header adds none. */}
@@ -480,7 +475,23 @@ export default function NewExpense() {
             subtitle={
               reviewing
                 ? 'We read these from what you shared. Nothing is saved until you confirm — check each one and correct anything we got wrong.'
-                : 'Type it in, or add a screenshot or statement and check what we read.'
+                : undefined
+            }
+            action={
+              reviewing ? undefined : (
+                <Chip
+                  icon={
+                    <Download size={14} color={importing ? t.onAccent : t.textPrimary} strokeWidth={1.8} />
+                  }
+                  label="Import"
+                  selected={importing}
+                  accessibilityLabel="Import from a screenshot, message or statement"
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setImporting((on) => !on);
+                  }}
+                />
+              )
             }
             gapBelow={0}
           />
@@ -564,6 +575,7 @@ export default function NewExpense() {
                       draft={draft}
                       edit={edit}
                       categories={categoryItems}
+                      usualIds={usual?.categoryIds ?? []}
                       onChange={(patch) => patchEdit(index, patch)}
                     />
                   );
@@ -589,19 +601,43 @@ export default function NewExpense() {
             </>
           ) : (
             <>
-              {/* ─── By hand ─────────────────────────────────────────────── */}
+              {importing ? (
+                <View style={styles.ingestRow}>
+                  <IngestAction
+                    icon={<Camera size={20} color={t.accent} strokeWidth={1.6} />}
+                    label="Scan a screenshot"
+                    busy={ingesting}
+                    onPress={() => void runIngest(scanScreenshot)}
+                  />
+                  <IngestAction
+                    icon={<ClipboardPaste size={20} color={t.accent} strokeWidth={1.6} />}
+                    label="Paste a message"
+                    busy={ingesting}
+                    onPress={() => setPasting(true)}
+                  />
+                  <IngestAction
+                    icon={<FileText size={20} color={t.accent} strokeWidth={1.6} />}
+                    label="Import a statement"
+                    busy={ingesting}
+                    onPress={() => void importStatement()}
+                  />
+                </View>
+              ) : null}
+
               <Card style={styles.card}>
                 <Input
-                  label={split.people.length > 0 ? 'Total bill' : 'Amount'}
                   value={amount}
                   onChangeText={(value) => {
                     changeAmount(value);
                     setError(null);
                   }}
                   keyboardType="decimal-pad"
+                  autoFocus
                   placeholder="0"
+                  accessibilityLabel={split.people.length > 0 ? 'Total bill' : 'Amount'}
+                  style={styles.amount}
                   leading={
-                    <Text variant="cardTitle" color={t.textFaint}>
+                    <Text variant="heading" color={t.textFaint}>
                       {currencyMeta(currency).symbol}
                     </Text>
                   }
@@ -612,145 +648,113 @@ export default function NewExpense() {
                   }
                 />
 
-                <View>
-                  <Text variant="label" color={t.textMuted} style={styles.fieldLabel}>
-                    Category
-                  </Text>
-                  <View style={styles.pills}>
-                    {systemCategories.map((category) => (
-                      <Chip
-                        key={category._id}
-                        label={category.name}
-                        accent={category.color}
-                        selected={categoryId === category._id}
-                        accessibilityLabel={`Category ${category.name}`}
-                        onPress={() => setCategoryId(category._id)}
-                      />
-                    ))}
-
-                    {/*
-                      Selected-but-hidden would be a trap: if the chosen category is one of
-                      yours, it stays visible in the row so you can see what is actually
-                      selected. It is only the *unselected* custom ones that live behind
-                      "+ New".
-                    */}
-                    {customCategories
-                      .filter((c) => c._id === categoryId && newCategory === null)
-                      .map((category) => (
+                <View style={styles.payee}>
+                  <Input
+                    value={merchant}
+                    onChangeText={setMerchant}
+                    placeholder="Where, or who to?"
+                    accessibilityLabel="Where, or who to? Optional"
+                    maxLength={120}
+                    autoCorrect={false}
+                    returnKeyType="done"
+                  />
+                  {suggestions.length > 0 ? (
+                    <View style={styles.pills}>
+                      {suggestions.map((payee) => (
                         <Chip
-                          key={category._id}
-                          label={category.name}
-                          accent={category.color}
-                          selected
-                          accessibilityLabel={`Category ${category.name}`}
-                          onPress={() => setCategoryId(category._id)}
+                          key={payee.key}
+                          label={
+                            amount.trim() === '' && payee.amountMinor !== null
+                              ? `${payee.name} · ${formatMoney(asMinor(payee.amountMinor), currency)}`
+                              : payee.name
+                          }
+                          onPress={() => {
+                            setMerchant(payee.name);
+                            if (amount.trim() === '' && payee.amountMinor !== null) {
+                              changeAmount(moneyInputValue(payee.amountMinor, currency));
+                            }
+                          }}
                         />
                       ))}
-
-                    <Chip
-                      label={newCategory === null ? '+ New' : 'Done'}
-                      accent={t.textMuted}
-                      selected={newCategory !== null}
-                      accessibilityLabel={
-                        newCategory === null
-                          ? 'Show your own categories'
-                          : 'Close your categories'
-                      }
-                      onPress={() => setNewCategory(newCategory === null ? '' : null)}
-                    />
-                  </View>
-
-                  {newCategory !== null ? (
-                    <View style={styles.customPanel}>
-                      {customCategories.length > 0 ? (
-                        <>
-                          <Text variant="caption" color={t.textMuted}>
-                            Your categories
-                          </Text>
-
-                          <View style={styles.pills}>
-                            {customCategories.map((category) => (
-                              <Chip
-                                key={category._id}
-                                label={category.name}
-                                accent={category.color}
-                                selected={categoryId === category._id}
-                                accessibilityLabel={`Category ${category.name}`}
-                                onPress={() => {
-                                  setCategoryId(category._id);
-                                  setNewCategory(null);
-                                }}
-                              />
-                            ))}
-                          </View>
-                        </>
-                      ) : null}
-
-                      {/*
-                        Created AND selected in one motion. Making the user create it, then
-                        hunt for it, then tap it, is three steps for something they already
-                        decided.
-                      */}
-                      <View style={styles.newCategory}>
-                        <View style={{ flex: 1 }}>
-                          <Input
-                            value={newCategory}
-                            onChangeText={setNewCategory}
-                            placeholder="New category name"
-                            accessibilityLabel="New category name"
-                            autoFocus
-                            maxLength={40}
-                            returnKeyType="done"
-                            onSubmitEditing={() => createCategory.mutate()}
-                          />
-                        </View>
-
-                        <Button
-                          label="Add"
-                          fullWidth={false}
-                          loading={createCategory.isPending}
-                          disabled={newCategory.trim().length === 0}
-                          onPress={() => createCategory.mutate()}
-                        />
-                      </View>
                     </View>
                   ) : null}
                 </View>
 
-                <Input
-                  label="Merchant (optional)"
-                  value={merchant}
-                  onChangeText={setMerchant}
-                  placeholder="Blue Tokai"
-                  maxLength={120}
+                <CategoryPicker
+                  items={categoryItems}
+                  usualIds={usual?.categoryIds ?? []}
+                  value={categoryId}
+                  onChange={setPickedCategoryId}
+                  allowNew
                 />
 
-                {/*
-                  Defaults to now, which is right most of the time — but "most of the time"
-                  is not "always", and an expense you log on the way home belongs to the
-                  meal, not to the train.
-                */}
-                <DateField
-                  label="When"
-                  value={occurredAt}
-                  timezone={timezone}
-                  onChange={setOccurredAt}
-                />
+                <View style={styles.details}>
+                  <DateField
+                    compact
+                    label="When"
+                    value={occurredAt}
+                    timezone={timezone}
+                    onChange={setOccurredAt}
+                  />
+                  <Chip
+                    style={styles.detail}
+                    label="Note"
+                    selected={noteOpen}
+                    accessibilityLabel="Add a note"
+                    // Closes only while empty, so a tap never throws away what was written.
+                    onPress={() => setNoteOpen((open) => note !== '' || !open)}
+                  />
+                  <Chip
+                    style={styles.detail}
+                    label="Split"
+                    selected={splitOpen}
+                    accessibilityLabel="Split this expense with people"
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setSplitOpen((open) => split.people.length > 0 || !open);
+                    }}
+                  />
+                  <Chip
+                    style={styles.detail}
+                    label="Savings"
+                    selected={isSaving}
+                    accessibilityLabel="Count as savings, not spending"
+                    onPress={() => setPickedSaving(!isSaving)}
+                  />
+                </View>
 
-                <Input
-                  label="Note (optional)"
-                  value={note}
-                  onChangeText={setNote}
-                  placeholder="Coffee with Ana"
-                  maxLength={500}
-                />
+                {isSaving ? (
+                  <Text variant="caption" color={t.textMuted}>
+                    {SAVINGS_NOTE}
+                  </Text>
+                ) : null}
 
-                <SplitWith
-                  billMinor={billMinor}
-                  currency={currency}
-                  value={split}
-                  onChange={setSplit}
-                />
+                {noteOpen ? (
+                  <Input
+                    value={note}
+                    onChangeText={setNote}
+                    placeholder="Coffee with Ana"
+                    accessibilityLabel="Note"
+                    autoFocus
+                    maxLength={500}
+                  />
+                ) : null}
+
+                {splitOpen ? (
+                  <SplitWith
+                    billMinor={billMinor}
+                    currency={currency}
+                    value={split}
+                    onChange={setSplit}
+                    usualPeople={usual?.people ?? []}
+                  />
+                ) : null}
+
+                {billMinor !== null && billMinor > 0 && categoryId === null ? (
+                  <Text variant="caption" color={t.textMuted}>
+                    Pick a category to add it.
+                  </Text>
+                ) : null}
 
                 <Button
                   label="Add expense"
@@ -760,36 +764,29 @@ export default function NewExpense() {
                 />
               </Card>
 
-              {/*
-                The heading is the whole explanation. The rationale for WHY this is a
-                share-it-to-us flow rather than a background scraper is an engineering
-                fact, not a user-facing one — it belongs in the README, and the Connected
-                Context screen already states it in the one place a user might go looking.
-              */}
-              <Text variant="section" style={styles.sectionTitle}>
-                Or import it
-              </Text>
-
-              <View style={styles.ingestRow}>
-                <IngestAction
-                  icon={<Camera size={20} color={t.accent} strokeWidth={1.6} />}
-                  label="Scan a screenshot"
-                  busy={ingesting}
-                  onPress={() => void runIngest(scanScreenshot)}
-                />
-                <IngestAction
-                  icon={<ClipboardPaste size={20} color={t.accent} strokeWidth={1.6} />}
-                  label="Paste a message"
-                  busy={ingesting}
-                  onPress={() => setPasting(true)}
-                />
-                <IngestAction
-                  icon={<FileText size={20} color={t.accent} strokeWidth={1.6} />}
-                  label="Import a statement"
-                  busy={ingesting}
-                  onPress={() => void importStatement()}
-                />
-              </View>
+              {/* Only while the form is empty: afterwards a tap would replace what was typed. */}
+              {regulars.length > 0 && amount.trim() === '' && merchant.trim() === '' ? (
+                <View style={styles.again}>
+                  <Text variant="label" color={t.textMuted}>
+                    Add again
+                  </Text>
+                  <View style={styles.pills}>
+                    {regulars.map((regular) => (
+                      <Chip
+                        key={regular.name}
+                        label={`${regular.name} · ${formatMoney(asMinor(regular.amountMinor), currency)}`}
+                        accessibilityLabel={`Fill in ${regular.name}, ${formatMoney(asMinor(regular.amountMinor), currency)}`}
+                        onPress={() => {
+                          Keyboard.dismiss();
+                          setMerchant(regular.name);
+                          changeAmount(moneyInputValue(regular.amountMinor, currency));
+                          setError(null);
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
             </>
           )}
         </ScrollView>
@@ -845,16 +842,19 @@ function DraftCard({
   draft,
   edit,
   categories,
+  usualIds,
   onChange,
 }: {
   draft: WireDraft;
   edit: DraftEdit;
   categories: WireCategory[];
+  usualIds: readonly string[];
   onChange: (patch: Partial<DraftEdit>) => void;
 }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const duplicate = draft.duplicateOfExpenseId !== null;
+  const read = readShare(edit.amount, edit.share, draft.currency);
 
   return (
     <Card style={[styles.draft, edit.include ? styles.draftIncluded : null]}>
@@ -862,7 +862,7 @@ function DraftCard({
         <Text variant="cardTitle">
           {formatMoney(
             // The draft's own currency, not the user's — a statement can be in another one.
-            parseMoneyInput(edit.amount, draft.currency) ?? ZERO,
+            read.ok ? asMinor(read.amountMinor) : ZERO,
             draft.currency,
           )}
         </Text>
@@ -887,6 +887,12 @@ function DraftCard({
         </View>
       ) : null}
 
+      {edit.remembered ? (
+        <Text variant="caption" color={t.textMuted}>
+          Filled in the way you did it last time.
+        </Text>
+      ) : null}
+
       {/* The exact substring we read this from, so the user can check our work. */}
       {draft.evidence ? (
         <Text variant="caption" color={t.textFaint} numberOfLines={3}>
@@ -894,22 +900,39 @@ function DraftCard({
         </Text>
       ) : null}
 
-      <Input
-        label="Amount"
-        value={edit.amount}
-        onChangeText={(value) => onChange({ amount: value })}
-        keyboardType="decimal-pad"
-        leading={
-          <Text variant="bodyMedium" color={t.textFaint}>
-            {currencyMeta(draft.currency).symbol}
-          </Text>
-        }
-        error={
-          parseMoneyInput(edit.amount, draft.currency) === null
-            ? 'That does not look like an amount'
-            : null
-        }
-      />
+      <View style={styles.amounts}>
+        <View style={styles.flex}>
+          <Input
+            label="Paid"
+            value={edit.amount}
+            onChangeText={(value) => onChange({ amount: value })}
+            keyboardType="decimal-pad"
+            leading={
+              <Text variant="bodyMedium" color={t.textFaint}>
+                {currencyMeta(draft.currency).symbol}
+              </Text>
+            }
+            error={!read.ok && read.field === 'paid' ? read.error : null}
+          />
+        </View>
+        <View style={styles.flex}>
+          <Input
+            label="My share"
+            value={edit.share}
+            onChangeText={(value) => onChange({ share: value })}
+            placeholder="All of it"
+            keyboardType="decimal-pad"
+            leading={
+              <Text variant="bodyMedium" color={t.textFaint}>
+                {currencyMeta(draft.currency).symbol}
+              </Text>
+            }
+            error={!read.ok && read.field === 'share' ? read.error : null}
+          />
+        </View>
+      </View>
+
+      <CountAs isSaving={edit.isSaving} onChange={(isSaving) => onChange({ isSaving })} />
 
       <Input
         label="Merchant"
@@ -923,18 +946,12 @@ function DraftCard({
         <Text variant="label" color={t.textMuted} style={styles.fieldLabel}>
           Category
         </Text>
-        <View style={styles.pills}>
-          {categories.map((category) => (
-            <Chip
-              key={category._id}
-              label={category.name}
-              accent={category.color}
-              selected={edit.categoryId === category._id}
-              accessibilityLabel={`Category ${category.name}`}
-              onPress={() => onChange({ categoryId: category._id })}
-            />
-          ))}
-        </View>
+        <CategoryPicker
+          items={categories}
+          usualIds={usualIds}
+          value={edit.categoryId}
+          onChange={(categoryId) => onChange({ categoryId })}
+        />
       </View>
 
       <Text variant="caption" color={t.textFaint}>
@@ -1023,24 +1040,24 @@ const makeStyles = (t: Theme) =>
     },
     card: { marginTop: spacing.xl, gap: spacing.base },
     fieldLabel: { marginBottom: spacing.sm },
-    customPanel: {
-      gap: spacing.md,
-      marginTop: spacing.base,
+    again: { gap: spacing.md, marginTop: spacing.xl },
+    payee: { gap: spacing.sm },
+    amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
+    // Set apart from the categories above: these are extras, not another choice to make.
+    detail: { paddingHorizontal: spacing.md },
+    details: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
       paddingTop: spacing.base,
       borderTopWidth: 1,
       borderTopColor: t.border,
-    },
-    newCategory: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
     },
     pills: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       gap: spacing.sm,
     },
-    sectionTitle: { marginTop: spacing['2xl'] },
     ingestRow: {
       flexDirection: 'row',
       gap: spacing.md,
@@ -1094,6 +1111,7 @@ const makeStyles = (t: Theme) =>
       opacity: 0.6,
     },
     draftIncluded: { opacity: 1 },
+    amounts: { flexDirection: 'row', gap: spacing.md },
     draftHeader: {
       flexDirection: 'row',
       alignItems: 'center',

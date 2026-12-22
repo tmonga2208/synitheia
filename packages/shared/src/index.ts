@@ -7,6 +7,7 @@ export * from './domain/common.js';
 export * from './domain/personal-event.js';
 export * from './domain/user.js';
 export * from './domain/expense.js';
+export * from './domain/usual.js';
 export * from './domain/calendar.js';
 export * from './domain/weather.js';
 export * from './domain/location.js';

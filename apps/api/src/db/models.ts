@@ -288,6 +288,8 @@ const expenseSchema = new Schema(
     categoryColor: { type: String, required: true },
 
     merchant: { type: String, default: null, trim: true },
+    /** The name on the statement it came from, so a payee the user renames is still known next month. */
+    importedMerchant: { type: String, default: null },
     note: { type: String, default: null },
 
     occurredAt: { type: Date, required: true },
@@ -344,6 +346,9 @@ const expenseSchema = new Schema(
       ],
       default: [],
     },
+
+    /** Money put aside, not spent: listed, but left out of every spending total. */
+    isSaving: { type: Boolean, default: false },
   },
   opts,
 );

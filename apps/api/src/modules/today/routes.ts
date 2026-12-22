@@ -18,7 +18,7 @@ import {
   localDateSchema,
   localMinutesOfDay,
   monthKeyOf,
-  netMinor,
+  spendingMinor,
   todayLocalDate,
   rankSuggestions,
   type LocalDate,
@@ -98,6 +98,26 @@ async function pendingSuggestions(uid: Types.ObjectId, localDate: LocalDate) {
   return rankSuggestions([...actionable, ...observations]).slice(0, 3);
 }
 
+/** Net spending over a span of days: repaid shares and money saved are both left out. */
+async function spentBetween(uid: Types.ObjectId, from: LocalDate, to: LocalDate): Promise<number> {
+  const expenses = await ExpenseModel.find(
+    { userId: uid, localDate: { $gte: from, $lte: to } },
+    { amountMinor: 1, participants: 1, isSaving: 1 },
+  ).lean();
+
+  return expenses.reduce(
+    (acc, e) =>
+      acc +
+      spendingMinor({
+        amountMinor: e.amountMinor,
+        // Absent on expenses written before splitting existed. See aggregator.ts.
+        participants: (e.participants as Participant[] | undefined) ?? [],
+        isSaving: e.isSaving,
+      }),
+    0,
+  );
+}
+
 /**
  * Award last month's "closed within budget" bonus, lazily.
  *
@@ -106,7 +126,7 @@ async function pendingSuggestions(uid: Types.ObjectId, localDate: LocalDate) {
  * `postDueSubscriptions` below: the `budget:<YYYY-MM>` dedupe key in `awardForMonth`
  * means it can run on every single load for the rest of the month and grant once.
  *
- * NET spend only, via the same `netMinor` reduction the rest of Today uses for the
+ * NET spend only, via the same `spendingMinor` reduction the rest of Today uses for the
  * day's total — a repaid dinner must not count as spending, or a split expense could
  * silently cost (or save) a user 100 XP for money that never actually left their pocket.
  *
@@ -130,21 +150,7 @@ export async function awardMonthlyBudget(user: AuthedUser, today: LocalDate): Pr
   ).lean();
   if (prefs?.monthlyBudgetMinor == null) return;
 
-  const monthExpenses = await ExpenseModel.find(
-    { userId: uid, localDate: { $gte: firstOfMonth(month), $lte: lastOfMonth(month) } },
-    { amountMinor: 1, participants: 1 },
-  ).lean();
-
-  const spentMinor = monthExpenses.reduce(
-    (acc, e) =>
-      acc +
-      netMinor({
-        amountMinor: e.amountMinor,
-        // Absent on expenses written before splitting existed. See aggregator.ts.
-        participants: (e.participants as Participant[] | undefined) ?? [],
-      }),
-    0,
-  );
+  const spentMinor = await spentBetween(uid, firstOfMonth(month), lastOfMonth(month));
 
   const award = awardForMonth({ month, spentMinor, budgetMinor: prefs.monthlyBudgetMinor });
   await grantAwards(user.id, award ? [award] : []);
@@ -224,7 +230,7 @@ export async function registerTodayRoutes(app: FastifyInstance): Promise<void> {
         HabitLogModel.find({ userId: uid, localDate }).lean(),
         ExpenseModel.find(
           { userId: uid, localDate },
-          { amountMinor: 1, participants: 1 },
+          { amountMinor: 1, participants: 1, isSaving: 1 },
         ).lean(),
         DailyNutritionModel.findOne({ userId: uid, localDate }).lean(),
         WaterEntryModel.find({ userId: uid, localDate }, { amountMl: 1 }).lean(),
@@ -260,10 +266,11 @@ export async function registerTodayRoutes(app: FastifyInstance): Promise<void> {
       const expenseTotal = expenses.reduce(
         (acc, e) =>
           acc +
-          netMinor({
+          spendingMinor({
             amountMinor: e.amountMinor,
             // Absent on expenses written before splitting existed. See aggregator.ts.
             participants: (e.participants as Participant[] | undefined) ?? [],
+            isSaving: e.isSaving,
           }),
         0,
       );
@@ -355,15 +362,7 @@ export async function registerTodayRoutes(app: FastifyInstance): Promise<void> {
       const budgetRemaining =
         prefs?.monthlyBudgetMinor != null
           ? prefs.monthlyBudgetMinor -
-            (await ExpenseModel.aggregate<{ total: number }>([
-              {
-                $match: {
-                  userId: uid,
-                  localDate: { $gte: `${localDate.slice(0, 7)}-01`, $lte: localDate },
-                },
-              },
-              { $group: { _id: null, total: { $sum: '$amountMinor' } } },
-            ]).then((r) => r[0]?.total ?? 0))
+            (await spentBetween(uid, firstOfMonth(monthKeyOf(localDate)), localDate))
           : null;
 
       return {
@@ -375,7 +374,7 @@ export async function registerTodayRoutes(app: FastifyInstance): Promise<void> {
         habits: habitsToday,
         expenses: {
           totalMinor: expenseTotal,
-          count: expenses.length,
+          count: expenses.filter((e) => !e.isSaving).length,
           budgetRemainingMinor: budgetRemaining,
         },
         nutrition: {
