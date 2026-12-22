@@ -1,22 +1,22 @@
 import { useState } from 'react';
 import {
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   ScrollView,
   StyleSheet,
-  Switch,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { goBackOrHome } from '../../src/navigation/goBackOrHome.js';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Minus, Plus } from 'lucide-react-native';
 import {
   HABIT_COLORS,
   HABIT_MEASURES,
   createHabitSchema,
+  formatClockTime,
   type Habit,
   type HabitFrequency,
   type HabitMeasure,
@@ -26,35 +26,23 @@ import { DEFAULT_ICON, IconPicker, iconFor } from '../../src/components/IconPick
 import { api } from '../../src/api/client.js';
 import { errorLine } from '../../src/api/errorCopy.js';
 import { askForNotifications, type NotificationAccess } from '../../src/reminders/permission.js';
+import { ClockField } from '../../src/components/ClockField.js';
+import { Extra, Extras } from '../../src/components/Extras.js';
 import { ScreenHeader } from '../../src/components/ScreenHeader.js';
-import { MIN_TAP_TARGET, radius, screen, spacing } from '../../src/theme/theme.js';
+import { StepField } from '../../src/components/StepField.js';
+import { radius, screen, spacing } from '../../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../../src/theme/ThemeProvider.js';
 import { accentFor, type Theme } from '../../src/theme/theme.js';
 
 const BASE_CATEGORIES = ['Mindfulness', 'Health'] as const;
 
-/** A word under each way of tracking, so the choice explains itself. */
+/** A line under the ways of tracking, so the choice explains itself. */
 const MEASURE_HINT: Record<HabitMeasure, string> = {
-  check: 'Tick it off',
-  count: 'Glasses, pages…',
-  duration: 'Minutes',
-  steps: 'From your phone',
+  check: 'Tick it off when it’s done.',
+  count: 'Count glasses, pages, anything.',
+  duration: 'Log the minutes you spend.',
+  steps: 'Read from your phone.',
 };
-
-interface TimeOfDay {
-  /** 1–12, as displayed. */
-  hour: number;
-  minute: number;
-  period: 'AM' | 'PM';
-}
-
-const pad = (n: number): string => String(n).padStart(2, '0');
-
-/** The domain stores reminders as 24-hour HH:mm; the UI shows a 12-hour clock. */
-function to24h({ hour, minute, period }: TimeOfDay): string {
-  const h = period === 'AM' ? hour % 12 : (hour % 12) + 12;
-  return `${pad(h)}:${pad(minute)}`;
-}
 
 /*
  * The habit's reminder is not scheduled here: it is planned with every other one
@@ -80,7 +68,10 @@ export default function NewHabit() {
   const [unit, setUnit] = useState<string | null>(null);
 
   const [reminderEnabled, setReminderEnabled] = useState(true);
-  const [time, setTime] = useState<TimeOfDay>({ hour: 7, minute: 30, period: 'PM' });
+  const [time, setTime] = useState('19:30');
+
+  /** The one extra being changed. One at a time, so the form never grows past a screen. */
+  const [extra, setExtra] = useState<'reminder' | 'colour' | 'category' | null>(null);
 
   const [iconSheet, setIconSheet] = useState(false);
 
@@ -90,7 +81,7 @@ export default function NewHabit() {
 
   const accent = accentFor(color, t);
   const SelectedIcon = iconFor(icon).Icon;
-  const periodLabel = frequency === 'daily' ? 'Daily' : 'Weekly';
+  const periodLabel = frequency === 'daily' ? 'a day' : 'a week';
 
   const spec = HABIT_MEASURES[measure];
 
@@ -106,6 +97,11 @@ export default function NewHabit() {
     setMeasure(next);
     setTargetCount(nextSpec.defaultTarget);
     setUnit(nextSpec.unit);
+  }
+
+  function toggleExtra(next: NonNullable<typeof extra>) {
+    Keyboard.dismiss();
+    setExtra((open) => (open === next ? null : next));
   }
 
   function shiftTarget(delta: number) {
@@ -139,7 +135,7 @@ export default function NewHabit() {
       measure,
       targetCount,
       unit: measure === 'check' ? null : unit?.trim() || spec.unit,
-      reminderTime: reminderEnabled ? to24h(time) : null,
+      reminderTime: reminderEnabled ? time : null,
     });
 
     if (!parsed.success) {
@@ -193,19 +189,13 @@ export default function NewHabit() {
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
-          {/* Every card below brings its own top margin, so the header adds none. */}
-          <ScreenHeader
-            title="New habit"
-            subtitle="Something small you want to do regularly."
-            gapBelow={0}
-          />
+          {/* The card below brings its own top margin, so the header adds none. */}
+          <ScreenHeader title="New habit" gapBelow={0} />
 
-          {/* ─── Name, icon, colour, category ─────────────────────────────── */}
           <Card style={styles.card}>
-            <Text variant="section">Name</Text>
-
             <View style={styles.nameRow}>
               <Touchable
                 accessibilityRole="button"
@@ -221,235 +211,178 @@ export default function NewHabit() {
                   value={name}
                   onChangeText={setName}
                   error={nameError}
-                  placeholder="Morning meditation"
+                  placeholder="What do you want to do?"
                   accessibilityLabel="Habit name"
+                  autoFocus
                   maxLength={60}
                   returnKeyType="done"
                 />
               </View>
             </View>
 
-            {/* On the screen, not behind an unlabelled square in the corner. */}
-            <Text variant="label" color={t.textMuted}>
-              Colour
-            </Text>
-            <View style={styles.colours} accessibilityRole="radiogroup">
-              {HABIT_COLORS.map((value) => {
-                const isSelected = value === color;
+            <View style={styles.pills}>
+              {(['daily', 'weekly'] as const).map((value) => {
+                const label = value === 'daily' ? 'Every day' : 'Every week';
                 return (
-                  <Touchable
+                  <Chip
                     key={value}
-                    accessibilityRole="radio"
-                    accessibilityLabel={`Colour ${value}`}
-                    accessibilityState={{ selected: isSelected }}
-                    haptic={false}
-                    onPress={() => setColor(value)}
-                    style={[
-                      styles.colour,
-                      { backgroundColor: value },
-                      isSelected && { borderColor: t.textPrimary },
-                    ]}
+                    style={styles.pill}
+                    label={label}
+                    selected={frequency === value}
+                    onPress={() => setFrequency(value)}
                   />
                 );
               })}
             </View>
 
-            <Text variant="label" color={t.textMuted}>
-              Category (optional)
-            </Text>
-            <View style={styles.pills}>
-              {categories.map((c) => (
-                <Chip
-                  key={c}
-                  label={c}
-                  accent={accent.base}
-                  selected={category === c}
-                  accessibilityLabel={`Category ${c}`}
-                  onPress={() => setCategory((prev) => (prev === c ? null : c))}
-                />
-              ))}
-
-              <Chip
-                label="+ New"
-                accessibilityLabel="Add a new category"
-                onPress={() => setNewCategory('')}
-              />
-            </View>
-
-            {newCategory !== null ? (
-              <View style={styles.newCategory}>
-                <Input
-                  value={newCategory}
-                  onChangeText={setNewCategory}
-                  placeholder="Category name"
-                  accessibilityLabel="New category name"
-                  autoFocus
-                  maxLength={40}
-                  returnKeyType="done"
-                  onSubmitEditing={commitNewCategory}
-                  onBlur={commitNewCategory}
-                />
-              </View>
-            ) : null}
-          </Card>
-
-          {/* ─── How often ────────────────────────────────────────────────── */}
-          <Card style={styles.card}>
-            <Text variant="section">How often</Text>
-
-            <View style={styles.segments} accessibilityRole="tablist">
-              {(['daily', 'weekly'] as const).map((value) => {
-                const active = frequency === value;
-                const label = value === 'daily' ? 'Every day' : 'Every week';
-
-                return (
-                  <Touchable
-                    key={value}
-                    accessibilityRole="tab"
-                    accessibilityLabel={label}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setFrequency(value)}
-                    style={[styles.segment, active && { backgroundColor: t.accent }]}
-                  >
-                    <Text variant="bodyMedium" color={active ? t.onAccent : t.textMuted}>
-                      {label}
-                    </Text>
-                  </Touchable>
-                );
-              })}
-            </View>
-          </Card>
-
-          {/* ─── How you'll track it ──────────────────────────────────────── */}
-          {/* Separate from how often: they were one box, and "Steps" wrapped onto a line alone. */}
-          <Card style={styles.card}>
-            <Text variant="section">How you’ll track it</Text>
-
-            <View style={styles.measureGrid}>
-              {(Object.keys(HABIT_MEASURES) as HabitMeasure[]).map((key) => {
-                const active = measure === key;
-                return (
-                  <Touchable
+            <View style={styles.measure}>
+              <View style={styles.pills}>
+                {(Object.keys(HABIT_MEASURES) as HabitMeasure[]).map((key) => (
+                  <Chip
                     key={key}
-                    accessibilityRole="radio"
+                    style={styles.pill}
+                    label={HABIT_MEASURES[key].label}
+                    selected={measure === key}
                     accessibilityLabel={`Track by ${HABIT_MEASURES[key].label}`}
-                    accessibilityState={{ selected: active }}
                     onPress={() => pickMeasure(key)}
-                    style={[
-                      styles.measure,
-                      active && { borderColor: accent.base, backgroundColor: accent.wash },
-                    ]}
-                  >
-                    <Text variant="bodyMedium" color={active ? accent.text : t.textPrimary}>
-                      {HABIT_MEASURES[key].label}
-                    </Text>
-                    <Text variant="caption" color={t.textMuted}>
-                      {MEASURE_HINT[key]}
-                    </Text>
-                  </Touchable>
-                );
-              })}
+                  />
+                ))}
+              </View>
+              <Text variant="caption" color={t.textMuted}>
+                {MEASURE_HINT[measure]}
+              </Text>
             </View>
 
             {/* A tick has no goal to set — 'done' is the only target it can have. */}
             {measure === 'check' ? null : (
-              <View style={styles.goalRow}>
-                <Text variant="body" color={t.textMuted}>
-                  Goal{'  '}
-                  <Text variant="bodyMedium" color={t.textPrimary}>
-                    {`${targetCount.toLocaleString()} ${unit ?? spec.unit ?? ''} ${periodLabel.toLowerCase()}`}
-                  </Text>
-                </Text>
-
-                <View style={styles.stepper}>
-                  <Touchable
-                    accessibilityRole="button"
-                    accessibilityLabel="Decrease goal"
-                    disabled={targetCount <= spec.minTarget}
-                    onPress={() => shiftTarget(-1)}
-                    style={styles.stepButton}
-                  >
-                    <Minus size={18} color={t.onAccent} />
-                  </Touchable>
-
-                  <Touchable
-                    accessibilityRole="button"
-                    accessibilityLabel="Increase goal"
-                    disabled={targetCount >= spec.maxTarget}
-                    onPress={() => shiftTarget(1)}
-                    style={styles.stepButton}
-                  >
-                    <Plus size={18} color={t.onAccent} />
-                  </Touchable>
-                </View>
-              </View>
+              <StepField
+                name="goal"
+                text={`${targetCount.toLocaleString()} ${unit?.trim() || spec.unit || ''} ${periodLabel}`}
+                canLower={targetCount > spec.minTarget}
+                canRaise={targetCount < spec.maxTarget}
+                onStep={shiftTarget}
+              />
             )}
 
             {/* Only a count is worth naming — "20 min" and "8,000 steps" name themselves. */}
             {spec.customUnit ? (
               <Input
-                label="Unit"
-                value={unit ?? ''}
+                value={unit === spec.unit ? '' : (unit ?? '')}
                 onChangeText={setUnit}
-                placeholder={spec.unit ?? 'times'}
+                placeholder="Of what? Glasses, pages…"
                 maxLength={16}
                 accessibilityLabel="Unit, for example glasses or pages"
               />
             ) : null}
-          </Card>
 
-          {/* ─── Reminder ─────────────────────────────────────────────────── */}
-          <Card style={styles.card}>
-            <View style={styles.toggleRow}>
-              <Text variant="section">Remind me</Text>
-              <Switch
-                value={reminderEnabled}
-                onValueChange={setReminderEnabled}
-                accessibilityLabel="Remind me"
-                trackColor={{ false: t.border, true: t.accent }}
-                thumbColor={t.onAccent}
-                ios_backgroundColor={t.border}
+            <Extras>
+              <Extra
+                label={reminderEnabled ? `Reminds at ${formatClockTime(time)}` : 'No reminder'}
+                selected={extra === 'reminder'}
+                accessibilityLabel={
+                  reminderEnabled
+                    ? `Reminds you at ${formatClockTime(time)}. Tap to change.`
+                    : 'No reminder. Tap to add one.'
+                }
+                onPress={() => toggleExtra('reminder')}
               />
-            </View>
+              <Extra
+                label="Colour"
+                selected={extra === 'colour'}
+                accessibilityLabel="Change the colour"
+                onPress={() => toggleExtra('colour')}
+              />
+              <Extra
+                label={category ?? 'Category'}
+                selected={extra === 'category' || category !== null}
+                accessibilityLabel={category ? `Category ${category}. Tap to change.` : 'Add a category'}
+                onPress={() => toggleExtra('category')}
+              />
+            </Extras>
 
-            {reminderEnabled ? (
-              <View style={styles.clock}>
-                <TimeField
-                  value={pad(time.hour)}
-                  label="Hour"
-                  onStep={(d) => setTime((t) => ({ ...t, hour: ((t.hour - 1 + d + 12) % 12) + 1 }))}
-                />
-                <Text variant="heading" color={t.textFaint}>
-                  :
-                </Text>
-                <TimeField
-                  value={pad(time.minute)}
-                  label="Minute"
-                  onStep={(d) => setTime((t) => ({ ...t, minute: (t.minute + d * 5 + 60) % 60 }))}
-                />
-                <TimeField
-                  value={time.period}
-                  label="AM or PM"
-                  onStep={() => setTime((t) => ({ ...t, period: t.period === 'AM' ? 'PM' : 'AM' }))}
+            {extra === 'reminder' ? (
+              <View style={styles.reminder}>
+                {reminderEnabled ? <ClockField value={time} onChange={setTime} /> : null}
+                <Chip
+                  style={styles.reminderToggle}
+                  label={reminderEnabled ? 'Don’t remind me' : 'Remind me'}
+                  onPress={() => setReminderEnabled((on) => !on)}
                 />
               </View>
             ) : null}
-          </Card>
 
-          {formError ? (
-            <View style={styles.formError} accessibilityLiveRegion="polite">
-              <Text variant="label" color={t.danger}>
+            {extra === 'colour' ? (
+              <View style={styles.colours} accessibilityRole="radiogroup">
+                {HABIT_COLORS.map((value) => {
+                  const isSelected = value === color;
+                  return (
+                    <Touchable
+                      key={value}
+                      accessibilityRole="radio"
+                      accessibilityLabel={`Colour ${value}`}
+                      accessibilityState={{ selected: isSelected }}
+                      haptic={false}
+                      onPress={() => setColor(value)}
+                      style={[
+                        styles.colour,
+                        { backgroundColor: value },
+                        isSelected && { borderColor: t.textPrimary },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {extra === 'category' ? (
+              <View style={styles.pills}>
+                {categories.map((c) => (
+                  <Chip
+                    key={c}
+                    style={styles.pill}
+                    label={c}
+                    accent={accent.base}
+                    selected={category === c}
+                    accessibilityLabel={`Category ${c}`}
+                    onPress={() => setCategory((prev) => (prev === c ? null : c))}
+                  />
+                ))}
+                <Chip
+                  style={styles.pill}
+                  label="+ New"
+                  accessibilityLabel="Add a new category"
+                  onPress={() => setNewCategory('')}
+                />
+              </View>
+            ) : null}
+
+            {extra === 'category' && newCategory !== null ? (
+              <Input
+                value={newCategory}
+                onChangeText={setNewCategory}
+                placeholder="Category name"
+                accessibilityLabel="New category name"
+                autoFocus
+                maxLength={40}
+                returnKeyType="done"
+                onSubmitEditing={commitNewCategory}
+                onBlur={commitNewCategory}
+              />
+            ) : null}
+
+            {formError ? (
+              <Text variant="caption" color={t.danger} accessibilityLiveRegion="polite">
                 {formError}
               </Text>
-            </View>
-          ) : null}
+            ) : null}
 
-          <Button
-            label="Create habit"
-            loading={saving}
-            style={styles.cta}
-            onPress={() => void submit()}
-          />
+            <Button
+              label="Create habit"
+              loading={saving}
+              disabled={name.trim() === ''}
+              onPress={() => void submit()}
+            />
+          </Card>
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -461,62 +394,6 @@ export default function NewHabit() {
         onClose={() => setIconSheet(false)}
       />
     </SafeAreaView>
-  );
-}
-
-/**
- * One part of the reminder time, with an arrow above to step up and one below to step
- * down. It used to only step forward on a tap, so 7:30 PM to 8:00 AM took dozens of taps.
- * VoiceOver users get increment and decrement actions on the tile itself.
- */
-function TimeField({
-  value,
-  label,
-  onStep,
-}: {
-  value: string;
-  label: string;
-  onStep: (delta: number) => void;
-}) {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
-
-  return (
-    <View style={styles.timeColumn}>
-      <Touchable
-        accessibilityRole="button"
-        accessibilityLabel={`${label} up`}
-        haptic={false}
-        onPress={() => onStep(1)}
-        style={styles.timeArrow}
-      >
-        <ChevronUp size={20} color={t.textMuted} />
-      </Touchable>
-      <View
-        accessible
-        accessibilityRole="adjustable"
-        accessibilityLabel={label}
-        accessibilityValue={{ text: value }}
-        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={(event) =>
-          onStep(event.nativeEvent.actionName === 'decrement' ? -1 : 1)
-        }
-        style={styles.timeTile}
-      >
-        <Text variant="heading" color={t.onAccent}>
-          {value}
-        </Text>
-      </View>
-      <Touchable
-        accessibilityRole="button"
-        accessibilityLabel={`${label} down`}
-        haptic={false}
-        onPress={() => onStep(-1)}
-        style={styles.timeArrow}
-      >
-        <ChevronDown size={20} color={t.textMuted} />
-      </Touchable>
-    </View>
   );
 }
 
@@ -547,7 +424,11 @@ const makeStyles = (t: Theme) =>
       flexWrap: 'wrap',
       gap: spacing.sm,
     },
-    newCategory: { marginTop: spacing.xs },
+    // Tighter than a chip elsewhere, so the ways of tracking share a line.
+    pill: { paddingHorizontal: spacing.md },
+    measure: { gap: spacing.sm },
+    reminder: { gap: spacing.md },
+    reminderToggle: { alignSelf: 'flex-start' },
     colours: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     colour: {
       width: 32,
@@ -556,83 +437,4 @@ const makeStyles = (t: Theme) =>
       borderWidth: 2,
       borderColor: 'transparent',
     },
-    measureGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    measure: {
-      flexBasis: '47%',
-      flexGrow: 1,
-      gap: 2,
-      paddingVertical: spacing.md,
-      paddingHorizontal: spacing.md,
-      borderRadius: radius.md,
-      borderWidth: 1,
-      borderColor: t.border,
-      backgroundColor: t.surfaceRaised,
-    },
-    segments: {
-      flexDirection: 'row',
-      padding: spacing.xs,
-      borderRadius: radius.md,
-      backgroundColor: t.surfaceRaised,
-      borderWidth: 1,
-      borderColor: t.border,
-    },
-    segment: {
-      flex: 1,
-      minHeight: MIN_TAP_TARGET,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.md,
-    },
-    goalRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    stepper: {
-      flexDirection: 'row',
-      gap: spacing.sm,
-    },
-    stepButton: {
-      width: MIN_TAP_TARGET,
-      height: MIN_TAP_TARGET,
-      borderRadius: radius.full,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: t.accentSoft,
-    },
-    clock: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-    },
-    timeColumn: { alignItems: 'center' },
-    timeArrow: {
-      width: MIN_TAP_TARGET,
-      height: 32,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    timeTile: {
-      minWidth: MIN_TAP_TARGET,
-      minHeight: MIN_TAP_TARGET,
-      paddingHorizontal: spacing.md,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: t.accent,
-    },
-    toggleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    formError: {
-      marginTop: spacing.lg,
-      padding: spacing.md,
-      borderRadius: radius.md,
-      backgroundColor: t.surfaceRaised,
-      borderWidth: 1,
-      borderColor: t.danger,
-    },
-    cta: { marginTop: spacing.xl },
   });

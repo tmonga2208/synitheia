@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
   Linking,
-  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -12,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Minus, Plus, Trash2 } from 'lucide-react-native';
+import { Bell, Trash2 } from 'lucide-react-native';
 import { formatClockTime, type CreateReminderInput, type ReminderKind } from '@synitheia/shared';
 import {
   Button,
@@ -36,16 +35,17 @@ import {
 import { requestReminderRefresh } from '../src/reminders/schedule.js';
 import { useNotificationAccess } from '../src/reminders/useNotificationAccess.js';
 import { usePullRefresh } from '../src/feedback/pullRefresh.js';
-import { SheetSurface } from '../src/components/SheetSurface.js';
+import { ClockField } from '../src/components/ClockField.js';
+import { Extra, Extras } from '../src/components/Extras.js';
+import { FormSheet, SheetModal } from '../src/components/FormSheet.js';
+import { WeekdayPicker } from '../src/components/WeekdayPicker.js';
+import { repeatLabel } from '../src/components/weekdays.js';
 import { HeaderAdd, ScreenHeader } from '../src/components/ScreenHeader.js';
 import { MIN_TAP_TARGET, radius, screen, spacing } from '../src/theme/theme.js';
 import { useTheme, useThemedStyles } from '../src/theme/ThemeProvider.js';
 import type { Theme } from '../src/theme/theme.js';
 
 const REMINDERS_KEY = ['reminders'] as const;
-
-/** 0 = Monday … 6 = Sunday, matching the domain. Empty selection means every day. */
-const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const;
 
 const KINDS: readonly ReminderKind[] = ['habit', 'water', 'food', 'expense', 'custom'];
 
@@ -65,16 +65,7 @@ function describe(reminder: WireReminder): string {
     return `${interval} · ${window}`;
   }
 
-  const days =
-    reminder.weekdays.length === 0
-      ? 'Every day'
-      : reminder.weekdays
-          .slice()
-          .sort((a, b) => a - b)
-          .map((d) => WEEKDAY_LABELS[d])
-          .join(' · ');
-
-  return `${reminder.time ? formatClockTime(reminder.time) : 'Time unavailable'} · ${days}`;
+  return `${reminder.time ? formatClockTime(reminder.time) : 'Time unavailable'} · ${repeatLabel(reminder.weekdays)}`;
 }
 
 export default function Reminders() {
@@ -165,6 +156,12 @@ export default function Reminders() {
       unblock('ask');
     },
   });
+
+  function closeComposer() {
+    setComposing(false);
+    // Otherwise the last failure would greet the next new reminder.
+    create.reset();
+  }
 
   function confirmDelete(reminder: WireReminder) {
     Alert.alert(`Delete “${reminder.label}”?`, 'This reminder will stop firing on this device.', [
@@ -278,203 +275,94 @@ export default function Reminders() {
         )}
       </ScrollView>
 
-      <ComposeSheet
-        visible={composing}
-        saving={create.isPending}
-        error={create.error ? errorLine(create.error, 'Couldn’t save this reminder') : null}
-        onClose={() => setComposing(false)}
-        onSubmit={(input) => create.mutate(input)}
-      />
+      <SheetModal visible={composing} onClose={closeComposer}>
+        <NewReminder
+          saving={create.isPending}
+          error={create.error ? errorLine(create.error, 'Couldn’t save this reminder') : null}
+          onClose={closeComposer}
+          onSubmit={(input) => create.mutate(input)}
+        />
+      </SheetModal>
     </SafeAreaView>
   );
 }
 
-const pad = (n: number): string => String(n).padStart(2, '0');
-
-function ComposeSheet({
-  visible,
+function NewReminder({
   saving,
   error,
   onClose,
   onSubmit,
 }: {
-  visible: boolean;
   saving: boolean;
   error: string | null;
   onClose: () => void;
   onSubmit: (input: CreateReminderInput) => void;
 }) {
-  const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState<ReminderKind>('custom');
-  const [hour, setHour] = useState(19);
-  const [minute, setMinute] = useState(30);
+  const [time, setTime] = useState('19:30');
   const [weekdays, setWeekdays] = useState<number[]>([]);
-
-  const valid = label.trim().length > 0;
+  const [daysOpen, setDaysOpen] = useState(false);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <Touchable
-          style={styles.backdropDismiss}
-          haptic={false}
-          accessibilityRole="button"
-          accessibilityLabel="Close"
-          onPress={onClose}
-        />
+    <FormSheet
+      title="New reminder"
+      onClose={onClose}
+      error={error}
+      submitLabel="Add reminder"
+      submitting={saving}
+      disabled={label.trim() === ''}
+      onSubmit={() =>
+        onSubmit({ kind, label: label.trim(), repeat: 'daily', time, weekdays, enabled: true })
+      }
+    >
+      <Input
+        value={label}
+        onChangeText={setLabel}
+        placeholder="Remind me to…"
+        accessibilityLabel="What to remind you about"
+        autoFocus
+        maxLength={80}
+        returnKeyType="done"
+      />
 
-        <KeyboardAvoidingView behavior="padding">
-          <SheetSurface style={styles.sheet}>
-            <View style={styles.handle} />
+      <ClockField value={time} onChange={setTime} />
 
-            <Text variant="heading" style={styles.sheetTitle}>
-              New reminder
-            </Text>
-
-            <View style={styles.sheetBody}>
-              <Input
-                label="What should we nudge you about?"
-                value={label}
-                onChangeText={setLabel}
-                placeholder="Drink a glass of water"
-                maxLength={80}
-                returnKeyType="done"
-              />
-
-              <View style={styles.pills}>
-                {KINDS.map((value) => (
-                  <Chip
-                    key={value}
-                    label={value.charAt(0).toUpperCase() + value.slice(1)}
-                    selected={kind === value}
-                    accessibilityLabel={`Reminder kind ${value}`}
-                    onPress={() => setKind(value)}
-                  />
-                ))}
-              </View>
-
-              <View style={styles.timeRow}>
-                <Text variant="label" color={t.textMuted}>
-                  Time
-                </Text>
-
-                <View style={styles.stepperRow}>
-                  <Stepper
-                    label="Hour"
-                    value={pad(hour)}
-                    onStep={(d) => setHour((h) => (h + d + 24) % 24)}
-                  />
-                  <Text variant="heading" color={t.textFaint}>
-                    :
-                  </Text>
-                  <Stepper
-                    label="Minute"
-                    value={pad(minute)}
-                    onStep={(d) => setMinute((m) => (m + d * 5 + 60) % 60)}
-                  />
-                </View>
-              </View>
-
-              <View>
-                <Text variant="label" color={t.textMuted} style={styles.daysLabel}>
-                  Repeat — leave empty for every day
-                </Text>
-
-                <View style={styles.pills}>
-                  {WEEKDAY_LABELS.map((day, index) => {
-                    const selected = weekdays.includes(index);
-
-                    return (
-                      <Chip
-                        key={`${day}-${index}`}
-                        label={day}
-                        selected={selected}
-                        accessibilityLabel={`Repeat on weekday ${index + 1}`}
-                        onPress={() =>
-                          setWeekdays((current) =>
-                            selected
-                              ? current.filter((d) => d !== index)
-                              : [...current, index],
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-
-              {error ? (
-                <Text variant="caption" color={t.danger} accessibilityLiveRegion="polite">
-                  {error}
-                </Text>
-              ) : null}
-
-              <Button
-                label="Add reminder"
-                disabled={!valid}
-                loading={saving}
-                onPress={() =>
-                  onSubmit({
-                    kind,
-                    label: label.trim(),
-                    repeat: 'daily',
-                    time: `${pad(hour)}:${pad(minute)}`,
-                    weekdays,
-                    enabled: true,
-                  })
-                }
-              />
-            </View>
-          </SheetSurface>
-        </KeyboardAvoidingView>
+      <View style={styles.pills}>
+        {KINDS.map((value) => (
+          <Chip
+            key={value}
+            style={styles.pill}
+            label={value.charAt(0).toUpperCase() + value.slice(1)}
+            selected={kind === value}
+            accessibilityLabel={`Reminder kind ${value}`}
+            onPress={() => setKind(value)}
+          />
+        ))}
       </View>
-    </Modal>
-  );
-}
 
-function Stepper({
-  label,
-  value,
-  onStep,
-}: {
-  label: string;
-  value: string;
-  onStep: (delta: number) => void;
-}) {
-  const t = useTheme();
-  const styles = useThemedStyles(makeStyles);
+      <Extras>
+        <Extra
+          label={repeatLabel(weekdays)}
+          selected={daysOpen || weekdays.length > 0}
+          accessibilityLabel={`Repeats: ${repeatLabel(weekdays)}. Tap to change.`}
+          onPress={() => {
+            Keyboard.dismiss();
+            setDaysOpen((open) => !open);
+          }}
+        />
+      </Extras>
 
-  return (
-    <View style={styles.stepper}>
-      <Touchable
-        accessibilityRole="button"
-        accessibilityLabel={`Decrease ${label.toLowerCase()}`}
-        onPress={() => onStep(-1)}
-        style={styles.stepButton}
-      >
-        <Minus size={16} color={t.textPrimary} strokeWidth={2} />
-      </Touchable>
-
-      <Text
-        variant="heading"
-        accessibilityRole="text"
-        accessibilityLabel={`${label} ${value}`}
-        style={styles.stepValue}
-      >
-        {value}
-      </Text>
-
-      <Touchable
-        accessibilityRole="button"
-        accessibilityLabel={`Increase ${label.toLowerCase()}`}
-        onPress={() => onStep(1)}
-        style={styles.stepButton}
-      >
-        <Plus size={16} color={t.textPrimary} strokeWidth={2} />
-      </Touchable>
-    </View>
+      {daysOpen ? (
+        <WeekdayPicker
+          selected={weekdays}
+          onPress={(day) =>
+            setWeekdays((now) => (now.includes(day) ? now.filter((d) => d !== day) : [...now, day]))
+          }
+        />
+      ) : null}
+    </FormSheet>
   );
 }
 
@@ -502,61 +390,11 @@ const makeStyles = (t: Theme) =>
       justifyContent: 'center',
       borderRadius: radius.md,
     },
-    backdrop: {
-      flex: 1,
-      justifyContent: 'flex-end',
-      backgroundColor: t.scrim,
-    },
-    backdropDismiss: { flex: 1 },
-    // A real bottom sheet: transparent Modal, slides up over the scrim.
-    sheet: {
-      backgroundColor: t.surface,
-      borderTopLeftRadius: radius.xl,
-      borderTopRightRadius: radius.xl,
-      paddingHorizontal: spacing.xl,
-      paddingTop: spacing.md,
-    },
-    handle: {
-      alignSelf: 'center',
-      width: 96,
-      height: 6,
-      borderRadius: radius.full,
-      backgroundColor: t.border,
-    },
-    sheetTitle: { marginTop: spacing.lg },
-    sheetBody: {
-      marginTop: spacing.lg,
-      gap: spacing.lg,
-      paddingBottom: spacing.xl,
-    },
     pills: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       gap: spacing.sm,
     },
-    timeRow: { gap: spacing.sm },
-    stepperRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-    },
-    stepper: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      padding: spacing.xs,
-      borderRadius: radius.md,
-      backgroundColor: t.surfaceRaised,
-      borderWidth: 1,
-      borderColor: t.border,
-    },
-    stepButton: {
-      width: MIN_TAP_TARGET,
-      height: MIN_TAP_TARGET,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.sm,
-    },
-    stepValue: { minWidth: 32, textAlign: 'center' },
-    daysLabel: { marginBottom: spacing.sm },
+    // Tighter than a chip elsewhere, so the five kinds share a line.
+    pill: { paddingHorizontal: spacing.md },
   });
