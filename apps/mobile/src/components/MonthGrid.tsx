@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   formatDayLabel,
-  monthGridCells,
+  monthGridWeeks,
   type LocalDate,
   type MonthDay,
   type MonthKey,
@@ -35,31 +35,12 @@ interface MonthGridProps {
 export function MonthGrid({ month, days, today, onSelect }: MonthGridProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const cells = useMemo(() => monthGridCells(month), [month]);
+  const weeks = useMemo(() => monthGridWeeks(month), [month]);
 
   const byDate = useMemo(
     () => new Map(days.map((d) => [d.localDate as string, d])),
     [days],
   );
-
-  /**
-   * Explicit rows of seven, rather than one wrapping container.
-   *
-   * A single `flexWrap` row of cells at `width: 100/7%` does NOT reliably fit seven
-   * across: the percentage resolves to a fractional point value, Yoga rounds each cell
-   * up to the pixel grid, and the row overflows by a fraction — so the seventh cell
-   * wraps and every date lands one column to the left of its real weekday. The header
-   * never showed it, because that row does not wrap and simply squeezed its seven labels.
-   *
-   * `monthGridCells` guarantees a multiple of seven, so chunking is total. Each cell is
-   * `flex: 1` inside its row, which is exactly what the header does — one mechanism for
-   * both, so they cannot drift apart again.
-   */
-  const rows = useMemo(() => {
-    const out: (typeof cells)[] = [];
-    for (let i = 0; i < cells.length; i += 7) out.push(cells.slice(i, i + 7));
-    return out;
-  }, [cells]);
 
   return (
     <View>
@@ -73,7 +54,7 @@ export function MonthGrid({ month, days, today, onSelect }: MonthGridProps) {
         ))}
       </View>
 
-      {rows.map((week, w) => (
+      {weeks.map((week, w) => (
         <View key={`week-${w}`} style={styles.row}>
           {week.map((localDate, i) => {
           if (localDate === null) {

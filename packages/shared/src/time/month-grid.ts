@@ -82,3 +82,15 @@ export function monthGridCells(month: MonthKey): (LocalDate | null)[] {
   const trailing = (7 - (cells.length % 7)) % 7;
   return [...cells, ...Array.from({ length: trailing }, () => null)];
 }
+
+/**
+ * The same cells, a week at a time: one row of seven each.
+ *
+ * Draw them as real rows, every day one seventh wide. In a single wrapping container the
+ * number of days that fit on a line depends on the phone, and on some they landed under the
+ * wrong weekday.
+ */
+export function monthGridWeeks(month: MonthKey): (LocalDate | null)[][] {
+  const cells = monthGridCells(month);
+  return Array.from({ length: cells.length / 7 }, (_, w) => cells.slice(w * 7, w * 7 + 7));
+}
