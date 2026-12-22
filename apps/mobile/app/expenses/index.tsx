@@ -3,7 +3,7 @@ import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Wallet } from 'lucide-react-native';
 import {
   addMonths,
@@ -33,6 +33,7 @@ import { PayeeStrip } from '../../src/expenses/PayeeStrip.js';
 import { PaymentRow } from '../../src/expenses/PaymentRow.js';
 import { MonthSkeleton } from '../../src/expenses/MonthSkeleton.js';
 import { WaitingImports } from '../../src/expenses/WaitingImports.js';
+import { waitingQuery } from '../../src/expenses/waiting.js';
 import type { WireExpenseTotals } from '../../src/expenses/monthTotal.js';
 import { budgetLine } from '../../src/expenses/budgetLine.js';
 import {
@@ -138,9 +139,15 @@ export default function Expenses() {
   const query = useInfiniteQuery(expensePagesQuery(month, chase));
   const totalsQuery = useQuery(monthTotalQuery(month));
   const previousQuery = useQuery(monthTotalQuery(previous));
-  // The month, its total and last month's: a pull re-reads all three.
+  const queryClient = useQueryClient();
+  // The month, its total, last month's, and imports still to review: one can arrive by email.
   const pull = usePullRefresh(() =>
-    Promise.all([query.refetch(), totalsQuery.refetch(), previousQuery.refetch()]),
+    Promise.all([
+      query.refetch(),
+      totalsQuery.refetch(),
+      previousQuery.refetch(),
+      queryClient.refetchQueries({ queryKey: waitingQuery.queryKey }),
+    ]),
   );
   // The same query the Targets screen edits, so a new budget shows here at once.
   const targetsQuery = useQuery({

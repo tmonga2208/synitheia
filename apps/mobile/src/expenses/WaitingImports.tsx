@@ -37,5 +37,5 @@ export function WaitingImports() {
 }
 
 const styles = StyleSheet.create({
-  list: { gap: spacing.sm, marginBottom: spacing.base },
+  list: { gap: spacing.sm, marginTop: spacing.base, marginBottom: spacing.base },
 });
