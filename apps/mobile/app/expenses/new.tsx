@@ -44,6 +44,7 @@ import {
 } from '../../src/components/primitives.js';
 import { SkeletonScreen } from '../../src/components/Skeleton.js';
 import { DateField } from '../../src/components/DateField.js';
+import { Extra, Extras } from '../../src/components/Extras.js';
 import {
   SplitWith,
   resolveExpense,
@@ -688,7 +689,7 @@ export default function NewExpense() {
                   allowNew
                 />
 
-                <View style={styles.details}>
+                <Extras>
                   <DateField
                     compact
                     label="When"
@@ -696,16 +697,14 @@ export default function NewExpense() {
                     timezone={timezone}
                     onChange={setOccurredAt}
                   />
-                  <Chip
-                    style={styles.detail}
+                  <Extra
                     label="Note"
                     selected={noteOpen}
                     accessibilityLabel="Add a note"
                     // Closes only while empty, so a tap never throws away what was written.
                     onPress={() => setNoteOpen((open) => note !== '' || !open)}
                   />
-                  <Chip
-                    style={styles.detail}
+                  <Extra
                     label="Split"
                     selected={splitOpen}
                     accessibilityLabel="Split this expense with people"
@@ -714,14 +713,13 @@ export default function NewExpense() {
                       setSplitOpen((open) => split.people.length > 0 || !open);
                     }}
                   />
-                  <Chip
-                    style={styles.detail}
+                  <Extra
                     label="Savings"
                     selected={isSaving}
                     accessibilityLabel="Count as savings, not spending"
                     onPress={() => setPickedSaving(!isSaving)}
                   />
-                </View>
+                </Extras>
 
                 {isSaving ? (
                   <Text variant="caption" color={t.textMuted}>
@@ -1043,16 +1041,6 @@ const makeStyles = (t: Theme) =>
     again: { gap: spacing.md, marginTop: spacing.xl },
     payee: { gap: spacing.sm },
     amount: { fontFamily: typeScale.heading.fontFamily, fontSize: typeScale.heading.fontSize, lineHeight: undefined },
-    // Set apart from the categories above: these are extras, not another choice to make.
-    detail: { paddingHorizontal: spacing.md },
-    details: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing.sm,
-      paddingTop: spacing.base,
-      borderTopWidth: 1,
-      borderTopColor: t.border,
-    },
     pills: {
       flexDirection: 'row',
       flexWrap: 'wrap',
